@@ -82,15 +82,18 @@ fun MonthScreen(state: FundState, vm: FundViewModel) {
             items(summary.rows, key = { it.member.id }) { row ->
                 Card(
                     Modifier.fillMaxWidth().clickable {
-                        if (row.paid > 0) detailsFor = row else payFor = row
+                        if (row.paid > 0 || row.exempt) detailsFor = row else payFor = row
                     }
                 ) {
                     ListItem(
                         headlineContent = { Text(row.member.name) },
                         supportingContent = {
                             Text(
-                                if (row.due > 0) "مدفوع ${state.money(row.paid)} من ${state.money(row.due)}"
-                                else "مدفوع ${state.money(row.paid)}"
+                                when {
+                                    row.exempt -> "معفى هذا الشهر"
+                                    row.due > 0 -> "مدفوع ${state.money(row.paid)} من ${state.money(row.due)}"
+                                    else -> "مدفوع ${state.money(row.paid)}"
+                                }
                             )
                         },
                         trailingContent = {
@@ -112,6 +115,18 @@ fun MonthScreen(state: FundState, vm: FundViewModel) {
             row = row,
             period = period,
             onDismiss = { payFor = null },
+            onExempt = {
+                vm.saveTxn(
+                    Txn(
+                        type = TxType.EXEMPTION,
+                        amount = 0,
+                        epochDay = todayEpochDay(),
+                        memberId = row.member.id,
+                        period = period,
+                    )
+                )
+                payFor = null
+            },
             onPay = { amount ->
                 vm.saveTxn(
                     Txn(
@@ -129,7 +144,7 @@ fun MonthScreen(state: FundState, vm: FundViewModel) {
 
     detailsFor?.let { row ->
         val payments = state.txns.filter {
-            it.type == TxType.CONTRIBUTION && it.memberId == row.member.id && it.period == period
+            it.type.isMonthly && it.memberId == row.member.id && it.period == period
         }
         AlertDialog(
             onDismissRequest = { detailsFor = null },
@@ -138,11 +153,13 @@ fun MonthScreen(state: FundState, vm: FundViewModel) {
                 Column {
                     payments.forEach { t ->
                         ListItem(
-                            headlineContent = { Text(state.money(t.amount)) },
+                            headlineContent = {
+                                Text(if (t.type == TxType.EXEMPTION) "إعفاء" else state.money(t.amount))
+                            },
                             supportingContent = { Text(Fmt.date(t.epochDay) + if (t.note.isNotBlank()) " • ${t.note}" else "") },
                             trailingContent = {
                                 IconButton(onClick = { vm.deleteTxn(t); detailsFor = null }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "حذف الدفعة")
+                                    Icon(Icons.Filled.Delete, contentDescription = "حذف")
                                 }
                             },
                         )
@@ -165,6 +182,7 @@ private fun QuickPayDialog(
     row: MonthRow,
     period: Int,
     onDismiss: () -> Unit,
+    onExempt: () -> Unit,
     onPay: (Long) -> Unit,
 ) {
     val remaining = (row.due - row.paid).coerceAtLeast(0)
@@ -183,6 +201,9 @@ private fun QuickPayDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (row.paid == 0L) {
+                    TextButton(onClick = onExempt) { Text("إعفاؤه من هذا الشهر") }
+                }
             }
         },
         confirmButton = {

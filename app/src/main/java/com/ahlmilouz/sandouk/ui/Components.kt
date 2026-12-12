@@ -120,6 +120,7 @@ fun TxnRow(t: Txn, state: FundState, onClick: () -> Unit) {
         TxType.CONTRIBUTION -> "${t.type.label} — ${who ?: ""}"
         TxType.DONATION -> "${t.type.label} — ${who ?: t.category.ifBlank { "متبرع" }}"
         TxType.EXPENSE -> "${t.type.label} — ${t.category.ifBlank { "بدون بند" }}"
+        TxType.EXEMPTION -> "${t.type.label} — ${who ?: ""}"
     }
     val details = buildList {
         add(Fmt.date(t.epochDay))
@@ -134,11 +135,15 @@ fun TxnRow(t: Txn, state: FundState, onClick: () -> Unit) {
         headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = { Text(details, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         trailingContent = {
-            Text(
-                "$sign${state.money(t.amount)}",
-                color = color,
-                fontWeight = FontWeight.Bold,
-            )
+            if (t.type == TxType.EXEMPTION) {
+                Text("معفى", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text(
+                    "$sign${state.money(t.amount)}",
+                    color = color,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         },
     )
 }

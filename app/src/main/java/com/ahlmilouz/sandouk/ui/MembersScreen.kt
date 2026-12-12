@@ -108,7 +108,7 @@ fun MembersScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                             when {
                                 !m.active || m.monthlyFee == 0L -> {}
                                 st.unpaidPeriods.isEmpty() -> Text("منتظم", color = IncomeColor)
-                                else -> Text("متأخر ${st.unpaidPeriods.size} شهر", color = ExpenseColor)
+                                else -> Text("عليه ${state.money(st.arrears)}", color = ExpenseColor)
                             }
                         },
                     )
@@ -149,7 +149,7 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
             if (st.unpaidPeriods.isNotEmpty()) {
                 IconButton(onClick = {
                     val months = st.unpaidPeriods.joinToString("، ") { Fmt.period(it) }
-                    val total = member.monthlyFee * st.unpaidPeriods.size
+                    val total = st.arrears
                     shareText(
                         context,
                         "السلام عليكم ${member.name}\nتذكير ودي من ${state.settings.fundName}:\n" +
@@ -206,7 +206,7 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
                     StatCard("مجموع ما دفعه", state.money(st.totalPaid), IncomeColor, Modifier.weight(1f))
                     StatCard(
                         "المتأخرات",
-                        state.money(member.monthlyFee * st.unpaidPeriods.size),
+                        state.money(st.arrears),
                         if (st.unpaidPeriods.isEmpty()) IncomeColor else ExpenseColor,
                         Modifier.weight(1f),
                     )

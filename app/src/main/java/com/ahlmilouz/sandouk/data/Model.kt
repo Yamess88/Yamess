@@ -20,9 +20,14 @@ data class Member(
 enum class TxType(val label: String) {
     CONTRIBUTION("اشتراك"),
     DONATION("تبرع"),
-    EXPENSE("مصروف");
+    EXPENSE("مصروف"),
+    /** A month the member is excused from paying (amount is 0). */
+    EXEMPTION("إعفاء");
 
-    val isIncome: Boolean get() = this != EXPENSE
+    val isIncome: Boolean get() = this == CONTRIBUTION || this == DONATION
+    val isExpense: Boolean get() = this == EXPENSE
+    /** Types tied to one member and one month. */
+    val isMonthly: Boolean get() = this == CONTRIBUTION || this == EXEMPTION
 }
 
 @Entity(
@@ -36,7 +41,7 @@ data class Txn(
     val amount: Long,
     val epochDay: Long,
     val memberId: Long? = null,
-    /** For contributions: the month being paid (yyyyMM). */
+    /** For contributions and exemptions: the month concerned (yyyyMM). */
     val period: Int? = null,
     /** Expense item, or donation source. */
     val category: String = "",

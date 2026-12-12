@@ -91,6 +91,16 @@ fun DashboardScreen(state: FundState, nav: NavController) {
                     StatCard("إجمالي المصاريف", state.money(state.expense), ExpenseColor, Modifier.weight(1f))
                 }
             }
+            if (state.totalArrears > 0) {
+                item {
+                    StatCard(
+                        "إجمالي المتأخرات على الأعضاء (حتى نهاية الشهر الماضي)",
+                        state.money(state.totalArrears),
+                        ExpenseColor,
+                        Modifier.fillMaxWidth(),
+                    )
+                }
+            }
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {

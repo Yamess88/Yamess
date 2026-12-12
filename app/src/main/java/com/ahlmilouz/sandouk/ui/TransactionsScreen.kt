@@ -172,14 +172,17 @@ fun TxnEditorScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("نوع العملية", fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 TxType.entries.forEach { t ->
                     FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t.label) })
                 }
             }
 
             val memberLabel = when (type) {
-                TxType.CONTRIBUTION -> "العضو *"
+                TxType.CONTRIBUTION, TxType.EXEMPTION -> "العضو *"
                 TxType.DONATION -> "العضو المتبرع (اختياري)"
                 TxType.EXPENSE -> "لصالح عضو (اختياري)"
             }
@@ -189,7 +192,7 @@ fun TxnEditorScreen(
                     Text(state.memberNames[memberId] ?: "اختر العضو")
                 }
                 DropdownMenu(expanded = memberMenu, onDismissRequest = { memberMenu = false }) {
-                    if (type != TxType.CONTRIBUTION) {
+                    if (!type.isMonthly) {
                         DropdownMenuItem(
                             text = { Text("— بدون عضو —") },
                             onClick = { memberId = 0; memberMenu = false },
@@ -210,7 +213,7 @@ fun TxnEditorScreen(
                 }
             }
 
-            if (type == TxType.CONTRIBUTION) {
+            if (type.isMonthly) {
                 Text("عن شهر", fontWeight = FontWeight.Bold)
                 Card {
                     PeriodSelector(period, { period = it }, Modifier.fillMaxWidth())
@@ -227,13 +230,15 @@ fun TxnEditorScreen(
                 }
             }
 
-            OutlinedTextField(
-                amount, { amount = it },
-                label = { Text("المبلغ (${state.settings.currency}) *") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
+            if (type != TxType.EXEMPTION) {
+                OutlinedTextField(
+                    amount, { amount = it },
+                    label = { Text("المبلغ (${state.settings.currency}) *") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
 
             Text("التاريخ", fontWeight = FontWeight.Bold)
             OutlinedButton(onClick = { datePicker = true }, modifier = Modifier.fillMaxWidth()) {
@@ -275,10 +280,10 @@ fun TxnEditorScreen(
 
             Button(
                 onClick = {
-                    val v = amount.toAmount()
+                    val v = if (type == TxType.EXEMPTION) 0L else amount.toAmount()
                     when {
-                        v == null || v <= 0 -> error = "أدخل مبلغاً صحيحاً"
-                        type == TxType.CONTRIBUTION && memberId <= 0 -> error = "اختر العضو"
+                        v == null || (v <= 0 && type != TxType.EXEMPTION) -> error = "أدخل مبلغاً صحيحاً"
+                        type.isMonthly && memberId <= 0 -> error = "اختر العضو"
                         else -> {
                             val base = existing ?: Txn(type = type, amount = v, epochDay = epochDay)
                             vm.saveTxn(
@@ -287,7 +292,7 @@ fun TxnEditorScreen(
                                     amount = v,
                                     epochDay = epochDay,
                                     memberId = memberId.takeIf { it > 0 },
-                                    period = if (type == TxType.CONTRIBUTION) period else null,
+                                    period = if (type.isMonthly) period else null,
                                     category = when {
                                         type == TxType.EXPENSE -> category.trim()
                                         type == TxType.DONATION && memberId == 0L -> category.trim()
