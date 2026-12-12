@@ -1,0 +1,107 @@
+package com.ahlmilouz.sandouk.ui
+
+import com.ahlmilouz.sandouk.data.FundSettings
+import com.ahlmilouz.sandouk.data.Member
+import com.ahlmilouz.sandouk.data.TxType
+import com.ahlmilouz.sandouk.data.Txn
+import com.ahlmilouz.sandouk.util.Fmt
+import com.ahlmilouz.sandouk.util.currentPeriod
+import com.ahlmilouz.sandouk.util.periodOfEpochDay
+import com.ahlmilouz.sandouk.util.periodsBetween
+import com.ahlmilouz.sandouk.util.todayEpochDay
+
+data class MemberStats(
+    val member: Member,
+    val totalPaid: Long,
+    val unpaidPeriods: List<Int>,
+    val payments: List<Txn>,
+)
+
+data class MonthRow(val member: Member, val paid: Long, val due: Long) {
+    val isPaid: Boolean get() = if (due > 0) paid >= due else paid > 0
+}
+
+data class MonthSummary(val period: Int, val rows: List<MonthRow>) {
+    val expected: Long get() = rows.sumOf { it.due }
+    val collected: Long get() = rows.sumOf { it.paid }
+    val paidCount: Int get() = rows.count { it.isPaid }
+    val unpaid: List<MonthRow> get() = rows.filter { !it.isPaid && it.due > 0 }
+}
+
+data class FundState(
+    val settings: FundSettings,
+    val members: List<Member>,
+    val txns: List<Txn>,
+) {
+    val income: Long by lazy { txns.filter { it.type.isIncome }.sumOf { it.amount } }
+    val expense: Long by lazy { txns.filter { !it.type.isIncome }.sumOf { it.amount } }
+    val balance: Long get() = income - expense
+    val memberNames: Map<Long, String> by lazy { members.associate { it.id to it.name } }
+
+    private val contributionsByMemberPeriod: Map<Pair<Long, Int>, Long> by lazy {
+        txns.filter { it.type == TxType.CONTRIBUTION && it.memberId != null && it.period != null }
+            .groupBy { it.memberId!! to it.period!! }
+            .mapValues { (_, l) -> l.sumOf { it.amount } }
+    }
+
+    fun money(v: Long): String = Fmt.money(v, settings.currency)
+
+    fun member(id: Long): Member? = members.find { it.id == id }
+
+    /** First month a member owes a contribution. */
+    fun memberStart(m: Member): Int = maxOf(settings.startPeriod, periodOfEpochDay(m.joinedEpochDay))
+
+    fun paidFor(memberId: Long, period: Int): Long = contributionsByMemberPeriod[memberId to period] ?: 0
+
+    fun dueFor(m: Member, period: Int): Long =
+        if (m.active && m.monthlyFee > 0 && period >= memberStart(m)) m.monthlyFee else 0
+
+    fun stats(m: Member): MemberStats {
+        val payments = txns.filter { it.memberId == m.id && it.type.isIncome }
+        val unpaid = if (m.active && m.monthlyFee > 0) {
+            periodsBetween(memberStart(m), currentPeriod()).filter { paidFor(m.id, it) < m.monthlyFee }
+        } else emptyList()
+        return MemberStats(m, payments.sumOf { it.amount }, unpaid, payments)
+    }
+
+    fun monthSummary(period: Int): MonthSummary {
+        val rows = members.mapNotNull { m ->
+            val paid = paidFor(m.id, period)
+            val due = dueFor(m, period)
+            if (due > 0 || paid > 0) MonthRow(m, paid, due) else null
+        }.sortedWith(compareBy<MonthRow> { it.isPaid }.thenBy { it.member.name })
+        return MonthSummary(period, rows)
+    }
+
+    /** Plain-text report, ready to paste in a WhatsApp group. */
+    fun report(): String {
+        val p = currentPeriod()
+        val month = monthSummary(p)
+        val sb = StringBuilder()
+        sb.appendLine("📊 ${settings.fundName}")
+        sb.appendLine("التاريخ: ${Fmt.date(todayEpochDay())}")
+        sb.appendLine()
+        sb.appendLine("💰 الرصيد الحالي: ${money(balance)}")
+        sb.appendLine("⬆️ إجمالي المداخيل: ${money(income)}")
+        sb.appendLine("⬇️ إجمالي المصاريف: ${money(expense)}")
+        sb.appendLine()
+        sb.appendLine("📅 اشتراكات ${Fmt.period(p)}: ${money(month.collected)} من ${money(month.expected)}")
+        val paid = month.rows.filter { it.isPaid }
+        if (paid.isNotEmpty()) {
+            sb.appendLine("✅ دفعوا (${paid.size}): " + paid.joinToString("، ") { it.member.name })
+        }
+        if (month.unpaid.isNotEmpty()) {
+            sb.appendLine("⏳ لم يدفعوا بعد (${month.unpaid.size}): " + month.unpaid.joinToString("، ") { it.member.name })
+        }
+        val lastExpenses = txns.filter { it.type == TxType.EXPENSE }.take(5)
+        if (lastExpenses.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("🧾 آخر المصاريف:")
+            lastExpenses.forEach { t ->
+                val what = t.category.ifBlank { t.note }.ifBlank { "مصروف" }
+                sb.appendLine("- ${Fmt.date(t.epochDay)}: $what — ${money(t.amount)}")
+            }
+        }
+        return sb.toString().trim()
+    }
+}

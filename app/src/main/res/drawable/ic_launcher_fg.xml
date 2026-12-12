@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- coin -->
+    <path android:fillColor="#FFC107"
+        android:pathData="M45,32a9,9 0 1,0 18,0a9,9 0 1,0 -18,0z" />
+    <!-- lid -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M30,44h48v9h-48z" />
+    <!-- slot -->
+    <path android:fillColor="#1B5E20"
+        android:pathData="M46,47h16v3h-16z" />
+    <!-- body -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M33,55h42v20a4,4 0 0,1 -4,4h-34a4,4 0 0,1 -4,-4z" />
+    <!-- lock -->
+    <path android:fillColor="#FFC107"
+        android:pathData="M50,60h8v8h-8z" />
+</vector>
