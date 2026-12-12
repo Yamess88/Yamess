@@ -201,7 +201,7 @@ def build(path, start_period, today):
         t["id"] = k
     backup = {
         "app": "sandouk-milouz", "version": 1,
-        "settings": {"fundName": "صندوق أهل ميلوز", "currency": "أوقية",
+        "settings": {"fundName": "صندوق أهل ميلود", "currency": "أوقية",
                      "defaultFee": 100, "startPeriod": start_period},
         "members": members, "transactions": txns,
     }

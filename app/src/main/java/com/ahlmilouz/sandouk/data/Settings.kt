@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class FundSettings(
-    val fundName: String = "صندوق أهل ميلوز",
+    val fundName: String = "صندوق أهل ميلود",
     val currency: String = "أوقية",
     val defaultFee: Long = 0,
     /** First month the fund tracks contributions from (yyyyMM). */
@@ -23,7 +23,8 @@ class SettingsStore(context: Context) {
         val d = FundSettings()
         if (!prefs.contains("startPeriod")) prefs.edit().putInt("startPeriod", d.startPeriod).apply()
         return FundSettings(
-            fundName = prefs.getString("fundName", null) ?: d.fundName,
+            // The first versions misspelled the fund's name.
+            fundName = (prefs.getString("fundName", null) ?: d.fundName).replace("ميلوز", "ميلود"),
             currency = prefs.getString("currency", null) ?: d.currency,
             defaultFee = prefs.getLong("defaultFee", d.defaultFee),
             startPeriod = prefs.getInt("startPeriod", d.startPeriod),

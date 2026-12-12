@@ -141,7 +141,7 @@ fun TxnEditorScreen(
     var amount by rememberSaveable {
         mutableStateOf(
             existing?.amount?.toString()
-                ?: if (initialType == TxType.CONTRIBUTION && presetMember > 0) defaultAmountFor(presetMember, period) else ""
+                ?: if (initialType == TxType.CONTRIBUTION && presetMember != 0L) defaultAmountFor(presetMember, period) else ""
         )
     }
     var epochDay by rememberSaveable { mutableLongStateOf(existing?.epochDay ?: todayEpochDay()) }
@@ -218,7 +218,7 @@ fun TxnEditorScreen(
                 Card {
                     PeriodSelector(period, { period = it }, Modifier.fillMaxWidth())
                 }
-                if (memberId > 0) {
+                if (memberId != 0L) {
                     val paid = state.paidFor(memberId, period) -
                         (existing?.takeIf { it.period == period && it.memberId == memberId }?.amount ?: 0L)
                     if (paid > 0) {
@@ -283,7 +283,7 @@ fun TxnEditorScreen(
                     val v = if (type == TxType.EXEMPTION) 0L else amount.toAmount()
                     when {
                         v == null || (v <= 0 && type != TxType.EXEMPTION) -> error = "أدخل مبلغاً صحيحاً"
-                        type.isMonthly && memberId <= 0 -> error = "اختر العضو"
+                        type.isMonthly && memberId == 0L -> error = "اختر العضو"
                         else -> {
                             val base = existing ?: Txn(type = type, amount = v, epochDay = epochDay)
                             vm.saveTxn(
@@ -291,7 +291,7 @@ fun TxnEditorScreen(
                                     type = type,
                                     amount = v,
                                     epochDay = epochDay,
-                                    memberId = memberId.takeIf { it > 0 },
+                                    memberId = memberId.takeIf { it != 0L },
                                     period = if (type.isMonthly) period else null,
                                     category = when {
                                         type == TxType.EXPENSE -> category.trim()

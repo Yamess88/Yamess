@@ -17,11 +17,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -49,6 +54,16 @@ fun txnRoute(id: Long = 0, type: String = "", member: Long = 0, period: Int = 0)
 
 @Composable
 fun FundApp(vm: FundViewModel = viewModel()) {
+    // While the app is on screen: sync with the sheet now and every 45 seconds.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                vm.sync()
+                delay(45_000)
+            }
+        }
+    }
     val stateOrNull by vm.state.collectAsStateWithLifecycle()
     val state = stateOrNull
     if (state == null) {
@@ -83,7 +98,7 @@ fun FundApp(vm: FundViewModel = viewModel()) {
             },
         ) { pad ->
             NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
-                composable("home") { DashboardScreen(LocalFundState.current, nav) }
+                composable("home") { DashboardScreen(LocalFundState.current, vm, nav) }
                 composable("members") { MembersScreen(LocalFundState.current, vm, nav) }
                 composable("month") { MonthScreen(LocalFundState.current, vm) }
                 composable("txns") { TransactionsScreen(LocalFundState.current, nav) }

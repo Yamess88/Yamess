@@ -1,5 +1,6 @@
 package com.ahlmilouz.sandouk.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
@@ -26,6 +28,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -35,14 +39,20 @@ import com.ahlmilouz.sandouk.util.Fmt
 import com.ahlmilouz.sandouk.util.currentPeriod
 
 @Composable
-fun DashboardScreen(state: FundState, nav: NavController) {
+fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
     val context = LocalContext.current
+    val sync by vm.syncStatus.collectAsStateWithLifecycle()
     val period = currentPeriod()
     val month = state.monthSummary(period)
 
     AppScaffold(
         title = state.settings.fundName,
         actions = {
+            if (sync.state != SyncState.OFF) {
+                IconButton(onClick = { vm.syncNow() }, enabled = sync.state != SyncState.SYNCING) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "مزامنة الآن")
+                }
+            }
             IconButton(onClick = { shareText(context, state.report()) }) {
                 Icon(Icons.Filled.Share, contentDescription = "مشاركة التقرير")
             }
@@ -82,6 +92,14 @@ fun DashboardScreen(state: FundState, nav: NavController) {
                             "${state.members.count { it.active }} عضو نشط • ${state.txns.size} عملية",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        if (sync.state != SyncState.OFF) {
+                            Text(
+                                syncLine(sync),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (sync.state == SyncState.ERROR) ExpenseColor else MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.clickable { nav.navigate("settings") },
+                            )
+                        }
                     }
                 }
             }
@@ -156,5 +174,20 @@ fun DashboardScreen(state: FundState, nav: NavController) {
                 }
             }
         }
+    }
+}
+
+/** One line describing the link with the Google sheet. */
+fun syncLine(s: SyncStatus): String {
+    val time = if (s.lastSync > 0) {
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(s.lastSync))
+    } else "—"
+    val pending = if (s.pending > 0) " • ${s.pending} تغيير بانتظار الإرسال" else ""
+    val warn = if (s.warnings.isNotEmpty()) " • ⚠️ ${s.warnings.size} ملاحظة في الجدول" else ""
+    return when (s.state) {
+        SyncState.OFF -> ""
+        SyncState.SYNCING -> "☁️ جارٍ المزامنة مع Google Sheets…"
+        SyncState.ERROR -> "⚠️ تعذرت المزامنة: ${s.message}$pending"
+        SyncState.IDLE, SyncState.OK -> "☁️ متصل بالجدول • آخر مزامنة $time$pending$warn"
     }
 }

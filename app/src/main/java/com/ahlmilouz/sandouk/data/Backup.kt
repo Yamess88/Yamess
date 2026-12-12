@@ -10,57 +10,59 @@ data class BackupData(
     val txns: List<Txn>,
 )
 
+/** JSON format shared by backup files and the Google Sheets link. */
 object Backup {
-    private const val APP_TAG = "sandouk-milouz"
+    private const val APP_TAG = "sandouk-milouz" // kept as is so older backups still restore
 
-    fun toJson(data: BackupData): String {
-        val root = JSONObject()
-        root.put("app", APP_TAG)
-        root.put("version", 1)
-        root.put("settings", JSONObject().apply {
-            put("fundName", data.settings.fundName)
-            put("currency", data.settings.currency)
-            put("defaultFee", data.settings.defaultFee)
-            put("startPeriod", data.settings.startPeriod)
-        })
-        val members = JSONArray()
-        data.members.forEach { m ->
-            members.put(JSONObject().apply {
-                put("id", m.id)
-                put("name", m.name)
-                put("phone", m.phone)
-                put("monthlyFee", m.monthlyFee)
-                put("active", m.active)
-                put("joinedEpochDay", m.joinedEpochDay)
-                put("notes", m.notes)
-            })
-        }
-        root.put("members", members)
-        val txns = JSONArray()
-        data.txns.forEach { t ->
-            txns.put(JSONObject().apply {
-                put("id", t.id)
-                put("type", t.type.name)
-                put("amount", t.amount)
-                put("epochDay", t.epochDay)
-                put("memberId", t.memberId ?: JSONObject.NULL)
-                put("period", t.period ?: JSONObject.NULL)
-                put("category", t.category)
-                put("note", t.note)
-            })
-        }
-        root.put("transactions", txns)
-        return root.toString(2)
+    fun settingsJson(s: FundSettings): JSONObject = JSONObject().apply {
+        put("fundName", s.fundName)
+        put("currency", s.currency)
+        put("defaultFee", s.defaultFee)
+        put("startPeriod", s.startPeriod)
     }
+
+    fun memberJson(m: Member): JSONObject = JSONObject().apply {
+        put("id", m.id)
+        put("name", m.name)
+        put("phone", m.phone)
+        put("monthlyFee", m.monthlyFee)
+        put("active", m.active)
+        put("joinedEpochDay", m.joinedEpochDay)
+        put("notes", m.notes)
+    }
+
+    fun txnJson(t: Txn): JSONObject = JSONObject().apply {
+        put("id", t.id)
+        put("type", t.type.name)
+        put("amount", t.amount)
+        put("epochDay", t.epochDay)
+        put("memberId", t.memberId ?: JSONObject.NULL)
+        put("period", t.period ?: JSONObject.NULL)
+        put("category", t.category)
+        put("note", t.note)
+    }
+
+    fun dataJson(data: BackupData): JSONObject = JSONObject().apply {
+        put("settings", settingsJson(data.settings))
+        put("members", JSONArray().also { a -> data.members.forEach { a.put(memberJson(it)) } })
+        put("transactions", JSONArray().also { a -> data.txns.forEach { a.put(txnJson(it)) } })
+    }
+
+    fun toJson(data: BackupData): String =
+        dataJson(data).put("app", APP_TAG).put("version", 1).toString(2)
 
     /** Throws IllegalArgumentException if the file is not a backup of this app. */
     fun fromJson(text: String): BackupData {
         val root = JSONObject(text)
         require(root.optString("app") == APP_TAG) { "الملف ليس نسخة احتياطية لهذا التطبيق" }
+        return parseData(root)
+    }
+
+    fun parseData(root: JSONObject): BackupData {
         val s = root.getJSONObject("settings")
         val defaults = FundSettings()
         val settings = FundSettings(
-            fundName = s.optString("fundName", defaults.fundName),
+            fundName = s.optString("fundName", defaults.fundName).replace("ميلوز", "ميلود"),
             currency = s.optString("currency", defaults.currency),
             defaultFee = s.optLong("defaultFee", 0),
             startPeriod = s.optInt("startPeriod", defaults.startPeriod),
@@ -102,7 +104,7 @@ object Backup {
         val sb = StringBuilder("﻿")
         sb.append("التاريخ,النوع,العضو,الشهر,المبلغ,البند/المصدر,ملاحظة\n")
         data.txns.sortedBy { it.epochDay }.forEach { t ->
-            val signed = if (t.type.isIncome) t.amount else -t.amount
+            val signed = if (t.type.isExpense) -t.amount else t.amount
             sb.append(
                 listOf(
                     Fmt.date(t.epochDay),
