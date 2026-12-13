@@ -769,7 +769,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v6 • ' + navigator.userAgent);
+  line('app v7 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -782,6 +782,16 @@ async function runDiag() {
   await probe('6 script jsonp', () => viaScript(base + '&callback=' + c, { cb: c }));
   c = cbName();
   await probe('7 script jsonp noref', () => viaScript(base + '&callback=' + c, { cb: c, noRef: true }));
+  const viaImg = (src) => new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve('img ' + im.naturalWidth + 'x' + im.naturalHeight);
+    im.onerror = () => reject(new Error('img error event'));
+    im.src = src + (src.includes('?') ? '&' : '?') + 'r=' + Date.now();
+  });
+  await probe('10 fetch cors manual-redirect', () => fetch(base, { redirect: 'manual' }).then((r) => r.type + ' ' + r.status));
+  await probe('11 img script.google.com', () => viaImg('https://script.google.com/favicon.ico'));
+  await probe('12 img googleusercontent', () => viaImg('https://script.googleusercontent.com/favicon.ico'));
+  await probe('13 img www.google.com', () => viaImg('https://www.google.com/favicon.ico'));
   await probe('8 control: gstatic script', () => viaScript('https://www.gstatic.com/charts/loader.js'));
   await probe('9 control: github cors', () => fetchInfo('https://api.github.com/zen'));
   line('— انتهى —');
