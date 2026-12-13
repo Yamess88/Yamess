@@ -13,6 +13,13 @@
 
 // رمز الربط: نفس الرمز الذي تكتبه في إعدادات التطبيق. غيّره إلى رمز خاص بك.
 const KEY = 'CHANGE_ME';
+// معرّف ملف «صندوق أهل ميلود» (من رابطه: docs.google.com/spreadsheets/d/<المعرّف>/edit).
+// يسمح للسكربت بالعمل حتى لو أُنشئ خارج الملف.
+const SHEET_ID = '';
+
+function ss_() {
+  return SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(SHEET_ID);
+}
 
 const T_MEMBERS = 'الأعضاء';
 const T_TXNS = 'العمليات';
@@ -123,7 +130,7 @@ function onEdit(e) {
 /* ------------------------------------------------------------------- model */
 
 function load_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = ss_();
   const tz = ss.getSpreadsheetTimeZone();
   const today = toEpochDay_(new Date(), tz);
   const db = { tz: tz, today: today, dirty: false, settingsDirty: false, warnings: [], members: [], txnRows: [] };
@@ -467,7 +474,7 @@ function buildReport_(db) {
     return body.reduce(function (a, r) { return a + (typeof r[i + 1] === 'number' ? r[i + 1] : 0); }, 0);
   })).concat([yearContrib, totalYearOwed, totalOwed]);
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = ss_();
   let sh = ss.getSheetByName(name);
   if (!sh) {
     sh = ss.insertSheet(name, 0);
@@ -524,7 +531,7 @@ function json_(o) {
 }
 
 function sheet_(name, headers) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = ss_();
   let sh = ss.getSheetByName(name);
   if (!sh) {
     sh = ss.insertSheet(name);
