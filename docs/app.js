@@ -814,6 +814,48 @@ const SCREENS = {
     };
   },
 
+  members(M, r) {
+    const f = r.q.get('f') || '';
+    const q = r.q.get('q') || '';
+    const rows = M.members.map((m) => ({ m, st: M.stats(m) }));
+    const groups = {
+      '': ['الكل', () => true],
+      late: ['عليهم متأخرات', (x) => x.m.active && x.st.arrears > 0],
+      ok: ['منتظمون', (x) => x.m.active && !x.st.arrears],
+      off: ['موقوفون', (x) => !x.m.active],
+    };
+    const pick = groups[f] ? groups[f][1] : groups[''][1];
+    const late = rows.filter(groups.late[1]);
+    const owed = late.reduce((a, x) => a + x.st.arrears, 0);
+    const list = (v) => rows.filter(pick).filter((x) => !v || x.m.name.includes(v) || (x.m.phone || '').includes(v))
+      .sort((a, b) => (f === 'late' ? b.st.arrears - a.st.arrears : 0))
+      .map((x) => memberRow(M, x.m)).join('') || '<div class="item muted">لا يوجد أعضاء</div>';
+    return {
+      title: 'الأعضاء',
+      actions: `<a class="iconbtn" href="#/member-edit" aria-label="عضو جديد">${ICON.plus}</a>`,
+      fab: `<a class="fab" href="#/member-edit">${ICON.plus} عضو جديد</a>`,
+      body: `<div class="stats">
+          ${statCard('الأعضاء النشطون', 0, 'income', ICON.users, '', rows.filter((x) => x.m.active).length + ' من ' + rows.length, true)}
+          ${statCard('المتأخرات حتى الآن', owed, 'expense', ICON.calendar, '#/members?f=late', late.length + ' عضو')}
+        </div>
+        <div class="chips">${Object.keys(groups).map((k) => `<a class="chip ${k === f ? 'on' : ''}" href="#/members${k ? '?f=' + k : ''}">${groups[k][0]} <b>${rows.filter(groups[k][1]).length}</b></a>`).join('')}</div>
+        <input class="search" type="search" placeholder="بحث بالاسم أو الهاتف" value="${esc(q)}" data-search>
+        <div style="height:10px"></div>
+        <div class="list" data-members>${list(q)}</div>`,
+      after() {
+        const input = $('[data-search]');
+        input.addEventListener('input', () => {
+          const v = input.value.trim();
+          const qs = new URLSearchParams();
+          if (f) qs.set('f', f);
+          if (v) qs.set('q', v);
+          history.replaceState(null, '', '#/members' + (qs.toString() ? '?' + qs : ''));
+          $('[data-members]').innerHTML = list(v);
+        });
+      },
+    };
+  },
+
   member(M, r) {
     const m = M.member(Number(r.parts[1]));
     if (!m) return { title: 'العضو', back: true, body: '<div class="card">هذا العضو غير موجود</div>' };
@@ -1106,7 +1148,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v10 • ' + navigator.userAgent);
+  line('app v11 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
