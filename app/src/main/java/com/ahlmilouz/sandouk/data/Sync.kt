@@ -58,6 +58,18 @@ class SyncStore(context: Context) {
 
 /** Minimal HTTP client for the Apps Script web app (which answers through a redirect). */
 object SyncClient {
+    private val INVISIBLE = Regex("[\\s\u00A0\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]")
+    private val SCRIPT_URL = Regex("^https://script\\.google\\.com/(a/[^/]+/)?macros/(?:u/\\d+/)?s/([\\w-]+)/(exec|dev)")
+
+    /** Links pasted from WhatsApp may carry invisible direction marks; keep only the real link. */
+    fun cleanUrl(raw: String): String {
+        val s = raw.replace(INVISIBLE, "")
+        val m = SCRIPT_URL.find(s) ?: return s.substringBefore('?')
+        return "https://script.google.com/" + m.groupValues[1] + "macros/s/" + m.groupValues[2] + "/" + m.groupValues[3]
+    }
+
+    fun cleanKey(raw: String): String = raw.replace(INVISIBLE, "")
+
     fun get(url: String, key: String): JSONObject {
         val sep = if (url.contains('?')) '&' else '?'
         return parse(request(url + sep + "key=" + URLEncoder.encode(key, "UTF-8"), "GET", null))

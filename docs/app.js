@@ -201,6 +201,21 @@ function remap(op, idMap) {
   if (typeof op.id === 'number') op.id = m(op.id);
 }
 
+const INVISIBLE = /[\s\u00A0\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+
+// Links copied from WhatsApp often carry invisible direction marks, and a link
+// copied from the address bar may carry /u/0/ or ?key=…: keep only the real link.
+function cleanUrl(raw) {
+  const s = String(raw || '').replace(INVISIBLE, '');
+  const m = s.match(/^https:\/\/script\.google\.com\/(a\/[^/]+\/)?macros\/(?:u\/\d+\/)?s\/([\w-]+)\/(exec|dev)/);
+  if (m) return 'https://script.google.com/' + (m[1] || '') + 'macros/s/' + m[2] + '/' + m[3];
+  return s.split('?')[0];
+}
+
+function cleanKey(raw) {
+  return String(raw || '').replace(INVISIBLE, '');
+}
+
 async function callSheet(method, body) {
   let url = S.url;
   if (method === 'GET') url += (url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(body.key);
@@ -212,7 +227,13 @@ async function callSheet(method, body) {
       body: JSON.stringify(body),
     });
   } catch (e) {
-    throw new Error(navigator.onLine === false ? 'لا يوجد اتصال بالإنترنت' : 'تعذر الوصول إلى الرابط. تحقق منه ومن الإنترنت.');
+    if (navigator.onLine === false) throw new Error('لا يوجد اتصال بالإنترنت');
+    // Tell "no network" apart from "the server answered with something that is not the script".
+    let reached = false;
+    try { await fetch(url, { mode: 'no-cors' }); reached = true; } catch (e2) { /* unreachable */ }
+    throw new Error(reached
+      ? 'وصلنا إلى Google لكن الرد ليس من سكربت الصندوق. تأكد أن الرابط هو رابط Web App (ينتهي بـ /exec)، وأن آخر نسخة منشورة فيها الكود، وأن الوصول «Anyone». (رمز: CORS)'
+      : 'تعذر الوصول إلى الرابط. تحقق من الإنترنت. (رمز: NET)');
   }
   const text = await res.text();
   let r;
@@ -580,8 +601,8 @@ const SCREENS = {
             <button class="btn block danger" data-act="unlink">فك الربط</button>`
           : `<p class="muted">الصق رابط Web App ورمز الربط (نفسهما المستعملان في تطبيق أندرويد).</p>
             <form data-form="link">
-              <label class="field"><span>رابط Web App</span><input name="url" type="url" dir="ltr" placeholder="https://script.google.com/macros/s/…/exec" required></label>
-              <label class="field"><span>رمز الربط</span><input name="key" dir="ltr" autocapitalize="off" autocomplete="off" required></label>
+              <label class="field"><span>رابط Web App</span><input name="url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" dir="ltr" placeholder="https://script.google.com/macros/s/…/exec" required></label>
+              <label class="field"><span>رمز الربط</span><input name="key" dir="ltr" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" required></label>
               <label class="field" data-backup hidden><span>ملف النسخة الاحتياطية (يُرفع إلى الجدول الفارغ)</span><input name="backup" type="file" accept=".json,application/json"></label>
               <div class="err" data-err></div>
               <button class="btn block">اختبار الاتصال والربط</button>
@@ -710,8 +731,14 @@ const ACTIONS = {
 
 const FORMS = {
   async link(form, err) {
-    const url = form.url.value.trim();
-    const key = form.key.value.trim();
+    const url = cleanUrl(form.url.value);
+    const key = cleanKey(form.key.value);
+    form.url.value = url;
+    form.key.value = key;
+    if (/\/dev$/.test(url)) {
+      err('هذا رابط تجريبي ينتهي بـ /dev. استعمل رابط Web App الذي ينتهي بـ /exec (Deploy ← Manage deployments).');
+      return;
+    }
     if (!/^https:\/\//.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url)) {
       err('الرابط يجب أن يبدأ بـ https://');
       return;

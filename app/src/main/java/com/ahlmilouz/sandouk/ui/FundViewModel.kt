@@ -171,7 +171,7 @@ class FundViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Checks the link and tells what the sheet holds. */
     suspend fun testLink(url: String, key: String): SheetInfo {
-        val r = withContext(Dispatchers.IO) { SyncClient.get(url, key) }
+        val r = withContext(Dispatchers.IO) { SyncClient.get(SyncClient.cleanUrl(url), SyncClient.cleanKey(key)) }
         if (!r.optBoolean("ok")) throw IllegalStateException(r.optString("error", "خطأ غير معروف"))
         return SheetInfo(r.optString("name"), r.optInt("members"), r.optInt("transactions"))
     }
@@ -183,8 +183,8 @@ class FundViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun link(url: String, key: String, upload: Boolean): Boolean {
         mutex.withLock {
             syncStore.clear()
-            syncStore.url = url.trim()
-            syncStore.key = key.trim()
+            syncStore.url = SyncClient.cleanUrl(url)
+            syncStore.key = SyncClient.cleanKey(key)
             _sync.value = SyncStatus(SyncState.IDLE)
             if (upload) enqueue("replaceAll", Backup.dataJson(snapshot()))
         }
