@@ -1120,7 +1120,7 @@ function sigText_(sig) {
 /** Finds the "N*SUMPRODUCT(…)" terms of a formula: [{fee, inner, start, end}]. */
 function feeTerms_(f) {
   f = String(f || '');
-  const re = /(\d+)\s*\*\s*SUMPRODUCT\(/gi;
+  const re = /(\d+(?:\.\d+)?)\s*\*\s*SUMPRODUCT\(/gi;
   const out = [];
   let m;
   while ((m = re.exec(f))) {
