@@ -46,7 +46,14 @@ data class SyncStatus(
 )
 
 /** Entries just made, which «تراجع» can take back while they have not left the phone. */
-data class UndoToken(val opIds: List<String>, val memberIds: List<Long>, val txnIds: List<Long>)
+data class UndoToken(
+    val opIds: List<String>,
+    val memberIds: List<Long>,
+    val txnIds: List<Long>,
+    /** What a delete took away, put back by «تراجع». */
+    val restoreMembers: List<Member> = emptyList(),
+    val restoreTxns: List<Txn> = emptyList(),
+)
 
 /** What the sheet holds, as answered by the link test. */
 data class SheetInfo(val name: String, val members: Int, val transactions: Int)
@@ -201,6 +208,8 @@ class FundViewModel(app: Application) : AndroidViewModel(app) {
                 if (syncStore.linked) syncStore.remove(token.opIds)
                 token.txnIds.forEach { dao.deleteTxnById(it) }
                 token.memberIds.forEach { dao.deleteMemberById(it) }
+                token.restoreMembers.forEach { dao.upsertMember(it) }
+                token.restoreTxns.forEach { dao.upsertTxn(it) }
                 true
             }
             holdUntil = 0
@@ -209,9 +218,15 @@ class FundViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteMember(m: Member) = write {
-        dao.deleteMember(m)
-        enqueue("deleteMember", id = m.id)
+    /** Deletes a member (one without transactions); «تراجع» can bring it back for a few seconds. */
+    fun deleteMember(m: Member): UndoToken {
+        hold()
+        val opId = UUID.randomUUID().toString()
+        write {
+            dao.deleteMember(m)
+            enqueue("deleteMember", id = m.id, opId = opId)
+        }
+        return UndoToken(listOf(opId), emptyList(), emptyList(), restoreMembers = listOf(m))
     }
 
     fun saveTxn(t: Txn) = write {
@@ -220,9 +235,15 @@ class FundViewModel(app: Application) : AndroidViewModel(app) {
         enqueue("txn", Backup.txnJson(txn))
     }
 
-    fun deleteTxn(t: Txn) = write {
-        dao.deleteTxn(t)
-        enqueue("deleteTxn", id = t.id)
+    /** Deletes a transaction; «تراجع» can bring it back for a few seconds. */
+    fun deleteTxn(t: Txn): UndoToken {
+        hold()
+        val opId = UUID.randomUUID().toString()
+        write {
+            dao.deleteTxn(t)
+            enqueue("deleteTxn", id = t.id, opId = opId)
+        }
+        return UndoToken(listOf(opId), emptyList(), emptyList(), restoreTxns = listOf(t))
     }
 
     fun updateSettings(s: FundSettings) = write {

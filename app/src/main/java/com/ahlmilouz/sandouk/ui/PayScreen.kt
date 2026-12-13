@@ -122,13 +122,7 @@ fun PayScreen(state: FundState, vm: FundViewModel, nav: NavController, memberId:
                 }
             }
 
-            OutlinedTextField(
-                amount, { amount = it; error = null },
-                label = { Text("المبلغ المدفوع (${state.settings.currency}) *") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
+            AmountField(amount, { amount = it; error = null }, state, "المبلغ المدفوع (${state.settings.currency}) *")
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -150,10 +144,7 @@ fun PayScreen(state: FundState, vm: FundViewModel, nav: NavController, memberId:
             Text("يُحسب ابتداءً من شهر", fontWeight = FontWeight.Bold)
             Card { PeriodSelector(from, { from = it }, Modifier.fillMaxWidth()) }
 
-            Text("تاريخ الدفع", fontWeight = FontWeight.Bold)
-            OutlinedButton(onClick = { datePicker = true }, modifier = Modifier.fillMaxWidth()) {
-                Text(Fmt.date(epochDay))
-            }
+            DateField(epochDay, { epochDay = it }, onPick = { datePicker = true }, label = "تاريخ الدفع")
 
             OutlinedTextField(note, { note = it }, label = { Text("ملاحظة") }, modifier = Modifier.fillMaxWidth())
 

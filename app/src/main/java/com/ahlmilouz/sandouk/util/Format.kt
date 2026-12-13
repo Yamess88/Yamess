@@ -16,6 +16,14 @@ object Fmt {
     fun money(v: Long, currency: String): String = "${number(v)} $currency"
     fun period(p: Int): String = "${months[(p % 100) - 1]} ${p / 100}"
     fun monthName(p: Int): String = months[(p % 100) - 1]
+
+    private val weekdays = listOf("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
+
+    /** «الجمعة 11 ديسمبر 2026» */
+    fun longDate(epochDay: Long): String {
+        val d = LocalDate.ofEpochDay(epochDay)
+        return "${weekdays[d.dayOfWeek.value - 1]} ${d.dayOfMonth} ${months[d.monthValue - 1]} ${d.year}"
+    }
     fun date(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(dateFmt)
 }
 

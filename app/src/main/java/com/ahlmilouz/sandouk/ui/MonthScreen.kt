@@ -27,6 +27,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,6 +44,13 @@ import com.ahlmilouz.sandouk.util.currentPeriod
 fun MonthScreen(state: FundState, nav: NavController) {
     val context = LocalContext.current
     var period by rememberSaveable { mutableIntStateOf(currentPeriod()) }
+    val asked = MonthRequest.period
+    LaunchedEffect(asked) {
+        if (asked > 0) {
+            period = asked
+            MonthRequest.period = 0
+        }
+    }
     val summary = state.monthSummary(period)
 
     AppScaffold(

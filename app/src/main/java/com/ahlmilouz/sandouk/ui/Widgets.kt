@@ -49,6 +49,14 @@ import com.ahlmilouz.sandouk.data.Member
 import com.ahlmilouz.sandouk.util.Fmt
 import com.ahlmilouz.sandouk.util.currentPeriod
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.text.input.KeyboardType
+import com.ahlmilouz.sandouk.util.todayEpochDay
 
 val WarnColor = Color(0xFFEF6C00)
 
@@ -212,6 +220,7 @@ fun YearGrid(state: FundState, m: Member, year: Int, onYear: (Int) -> Unit, onPa
                         fee > 0 && paid >= fee -> "ok" to "✓"
                         paid > 0 -> "part" to Fmt.number(paid)
                         p > cur -> "fut" to ""
+                        p == cur && fee > 0 -> "fut" to "⏳"
                         fee > 0 -> "due" to "✗"
                         else -> "na" to "—"
                     }
@@ -277,5 +286,128 @@ fun dial(context: Context, phone: String) {
         context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
     } catch (e: ActivityNotFoundException) {
         // no phone app
+    }
+}
+
+/* ------------------------------------------------------------ form fields */
+
+/** Amount, with «= 8,000 أوقية» under it. */
+@Composable
+fun AmountField(value: String, onChange: (String) -> Unit, state: FundState, label: String = "المبلغ (${state.settings.currency}) *") {
+    val v = value.toAmount()
+    OutlinedTextField(
+        value, onChange,
+        label = { Text(label) },
+        supportingText = { if (v != null && v > 0) Text("= ${state.money(v)}") },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
+}
+
+/** Date in Arabic, with «اليوم» and «أمس». */
+@Composable
+fun DateField(epochDay: Long, onChange: (Long) -> Unit, onPick: () -> Unit, label: String = "التاريخ") {
+    val today = todayEpochDay()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = onPick, modifier = Modifier.fillMaxWidth()) {
+            Text(Fmt.longDate(epochDay))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = epochDay == today, onClick = { onChange(today) }, label = { Text("اليوم") })
+            FilterChip(selected = epochDay == today - 1, onClick = { onChange(today - 1) }, label = { Text("أمس") })
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- charts */
+
+/** Asks the month tab to show a month (set by the home chart). */
+object MonthRequest {
+    var period by mutableIntStateOf(0)
+}
+
+@Composable
+private fun BarColumn(label: String, top: String, fraction: Float, color: Color, faded: Boolean, now: Boolean, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(top, fontSize = 8.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(
+            Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            if (fraction > 0f) {
+                Box(
+                    Modifier.fillMaxWidth().fillMaxHeight(fraction.coerceIn(0.03f, 1f))
+                        .background(if (faded) color.copy(alpha = 0.4f) else color),
+                )
+            }
+        }
+        Text(
+            label, fontSize = 8.sp, maxLines = 1,
+            color = if (now) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (now) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+/** Twelve bars: how much of each month's contributions came in. Tapping one opens that month. */
+@Composable
+fun CollectChart(state: FundState, year: Int, onMonth: (Int) -> Unit) {
+    val cur = currentPeriod()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("تحصيل الاشتراكات", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("المحصّل من المستحق", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                state.fyMonths(year).forEach { p ->
+                    val mo = state.monthSummary(p)
+                    val pct = when {
+                        mo.expected > 0 -> (mo.collected * 100 / mo.expected).coerceAtMost(100).toInt()
+                        mo.collected > 0 -> 100
+                        else -> 0
+                    }
+                    val color = when {
+                        pct >= 100 -> IncomeColor
+                        pct < 50 -> WarnColor
+                        else -> Color(0xFF2E8B57)
+                    }
+                    BarColumn(
+                        Fmt.monthName(p),
+                        if (p > cur && mo.collected == 0L) "" else "$pct%",
+                        pct / 100f, color, faded = p > cur, now = p == cur,
+                        modifier = Modifier.weight(1f).clickable { onMonth(p) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Twelve bars: the expenses of each month of the year. */
+@Composable
+fun ExpenseChart(state: FundState, year: Int) {
+    val sums = state.monthlyExpenses(year)
+    val max = maxOf(1L, sums.maxOf { it.second })
+    val cur = currentPeriod()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("المصاريف حسب الشهر", fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                sums.forEach { (p, v) ->
+                    BarColumn(
+                        Fmt.monthName(p),
+                        if (v > 0) "${(v + 500) / 1000}k" else "",
+                        v.toFloat() / max, ExpenseColor, faded = false, now = p == cur,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 }

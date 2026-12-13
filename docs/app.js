@@ -55,6 +55,12 @@ function periodOfDay(ed) {
   return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1;
 }
 const curPeriod = () => periodOfDay(todayDay());
+const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+/** «الجمعة 11 ديسمبر 2026» */
+function longDate(ed) {
+  const d = new Date(ed * DAY);
+  return WEEKDAYS[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear();
+}
 const nextP = (p) => (p % 100 === 12 ? (Math.floor(p / 100) + 1) * 100 + 1 : p + 1);
 const prevP = (p) => (p % 100 === 1 ? (Math.floor(p / 100) - 1) * 100 + 12 : p - 1);
 const fmtP = (p) => MONTHS[(p % 100) - 1] + ' ' + Math.floor(p / 100);
@@ -67,11 +73,28 @@ const toAmount = (s) => {
   const v = Number(String(s || '').replace(/[\s, ]/g, ''));
   return Number.isFinite(v) ? Math.round(v) : NaN;
 };
+/* An expense has one text in the manager's file: «البند — لصالح فلان». */
+const FOR_SEP = ' — لصالح ';
+function splitFor(text) {
+  const s = String(text || '');
+  const i = s.indexOf(FOR_SEP);
+  if (i >= 0) return [s.slice(0, i), s.slice(i + FOR_SEP.length)];
+  if (s.startsWith('لصالح ')) return ['', s.slice(6)];
+  return [s, ''];
+}
+function joinFor(item, who) {
+  item = String(item || '').replace(/\s+/g, ' ').trim();
+  who = String(who || '').replace(/\s+/g, ' ').trim();
+  if (!who) return item;
+  return item ? item + FOR_SEP + who : 'لصالح ' + who;
+}
 const isIncome = (t) => t.type === 'CONTRIBUTION' || t.type === 'DONATION';
 function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
   return 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2);
 }
+const ID_MAP = {};
+const realId = (id) => (ID_MAP[id] !== undefined ? ID_MAP[id] : id);
 const tempId = () => -(Date.now() * 1000 + Math.floor(Math.random() * 1000));
 
 /* -------------------------------------------------------------- model */
@@ -122,7 +145,7 @@ function model() {
   const M = {
     st, members, txns, income, expense, balance: income - expense,
     names: new Map(members.map((m) => [m.id, m.name])),
-    member: (id) => members.find((m) => m.id === id),
+    member: (id) => members.find((m) => m.id === id) || members.find((m) => m.id === realId(id)),
     paidFor: (id, p) => paid.get(id + ':' + p) || 0,
     isExempt: (id, p) => exempt.has(id + ':' + p),
     fee: feeAt,
@@ -303,6 +326,9 @@ function write(op) {
   return op;
 }
 
+/** What a delete took away, so «تراجع» can put it back. */
+const DELETED = new Map();
+
 /* new entries wait a few seconds before they are sent, so «تراجع» can take them back */
 let holdUntil = 0;
 const HOLD_MS = 8000;
@@ -316,6 +342,8 @@ function undo(ops) {
   ops.forEach((o) => {
     if (o.op === 'txn') d.transactions = d.transactions.filter((t) => t.id !== o.data.id);
     else if (o.op === 'member') d.members = d.members.filter((m) => m.id !== o.data.id);
+    else if (o.op === 'deleteTxn' && DELETED.has(o)) d.transactions.push(DELETED.get(o));
+    else if (o.op === 'deleteMember' && DELETED.has(o)) d.members.push(DELETED.get(o));
   });
   holdUntil = 0;
   save();
@@ -521,6 +549,10 @@ async function sync() {
       S.outbox.forEach((o) => remap(o, idMap));
       save();
     }
+    Object.assign(ID_MAP, idMap);
+    const h = location.hash;
+    const nh = h.replace(/-\d{6,}/g, (x) => (idMap[x] !== undefined ? String(idMap[x]) : x));
+    if (nh !== h) history.replaceState(null, '', nh);
     // 2) read the sheet
     const r = await callSheet({ payload: JSON.stringify({ key: S.key, hash: S.hash, ops: [] }) });
     if (!r.unchanged) {
@@ -600,6 +632,7 @@ function render() {
     </nav>` : ''}`;
   updateStatus();
   if (view.after) view.after();
+  document.querySelectorAll('input[name="amount"]').forEach(amountHint);
   window.scrollTo(0, 0);
 }
 
@@ -608,12 +641,16 @@ function render() {
 function txnRow(M, t) {
   const who = t.memberId !== null && t.memberId !== undefined ? (M.names.get(t.memberId) || 'عضو محذوف') : null;
   let title = TYPES[t.type] + ' — ';
-  if (t.type === 'CONTRIBUTION' || t.type === 'EXEMPTION') title += who || '';
-  else if (t.type === 'DONATION') title += who || t.category || 'متبرع';
-  else title += t.category || 'بدون بند';
   const sub = [fmtDate(t.epochDay)];
+  if (t.type === 'CONTRIBUTION' || t.type === 'EXEMPTION') title += who || '';
+  else if (t.type === 'DONATION') title += t.category || who || 'متبرع';
+  else {
+    // the icon already says it is an expense: the line shows what it was for
+    const [item, forWhom] = splitFor(t.category);
+    title = item || (forWhom ? 'لصالح ' + forWhom : who ? 'لصالح ' + who : 'مصروف');
+    if (item && (forWhom || who)) sub.push('لصالح ' + (forWhom || who));
+  }
   if (t.period) sub.push('عن شهر ' + fmtP(t.period));
-  if (t.type === 'EXPENSE' && who) sub.push('لصالح ' + who);
   if (t.note) sub.push(t.note);
   const amt = t.type === 'EXEMPTION' ? '<span class="muted">معفى</span>'
     : `<span class="amt ${isIncome(t) ? 'income' : 'expense'}"><bdi dir="ltr">${isIncome(t) ? '+' : '−'}${esc(fmtN(t.amount))}</bdi> ${esc(M.st.currency)}</span>`;
@@ -662,6 +699,7 @@ function yearGrid(M, m, y) {
     else if (fee > 0 && paid >= fee) { cls = 'ok'; note = '✓'; }
     else if (paid > 0) { cls = 'part'; note = money(paid).split(' ')[0]; }
     else if (p > cur) { cls = 'fut'; note = ''; }
+    else if (p === cur && fee > 0) { cls = 'fut'; note = '⏳'; }
     else if (fee > 0) { cls = 'due'; note = '✗'; }
     else { cls = 'na'; note = '—'; }
     const tag = m.active && (cls === 'due' || cls === 'part' || cls === 'fut') ? 'a' : 'div';
@@ -682,9 +720,31 @@ function yearGrid(M, m, y) {
 /** Expense items typed before, most used first, then the defaults. */
 function usedCats(M) {
   const n = {};
-  M.txns.forEach((t) => { if (t.type === 'EXPENSE' && t.category) n[t.category] = (n[t.category] || 0) + 1; });
+  M.txns.forEach((t) => {
+    const c = t.type === 'EXPENSE' ? splitFor(t.category)[0] : '';
+    if (c) n[c] = (n[c] || 0) + 1;
+  });
   const seen = Object.keys(n).sort((a, b) => n[b] - n[a]).slice(0, 40);
   return seen.concat(EXPENSE_CATS.filter((c) => !n[c]));
+}
+
+/** A date field that shows «الجمعة 11 ديسمبر 2026» (the phone's picker opens on tap), with «اليوم» and «أمس». */
+function dateField(label, name, ed) {
+  return `<label class="field"><span>${esc(label)}</span><span class="pickbox"><span class="pick-text">${esc(longDate(ed))}</span>
+    <input type="date" name="${name}" value="${dayToIso(ed)}"></span></label>
+    <div class="quick"><button type="button" class="chip" data-day="0" data-for="${name}">اليوم</button><button type="button" class="chip" data-day="1" data-for="${name}">أمس</button></div>`;
+}
+/** A month field that shows «ديسمبر 2026». */
+function monthField(label, name, p) {
+  return `<label class="field"><span>${esc(label)}</span><span class="pickbox"><span class="pick-text">${esc(fmtP(p))}</span>
+    <input type="month" name="${name}" value="${pToIso(p)}"></span></label>`;
+}
+function refreshPick(input) {
+  const box = input.closest('.pickbox');
+  if (!box) return;
+  const t = box.querySelector('.pick-text');
+  if (input.type === 'date') { const d = isoToDay(input.value); t.textContent = d === null ? 'اختر التاريخ' : longDate(d); }
+  else { const p = isoToP(input.value); t.textContent = p ? fmtP(p) : 'اختر الشهر'; }
 }
 
 function yearParam(M, r) {
@@ -703,6 +763,45 @@ function yearSwitch(M, y, screen) {
       <div class="muted">${esc(fmtP(months[0]))} – ${esc(fmtP(months[11]))}</div></div>
     ${next !== null ? `<a class="iconbtn" href="#/${screen}?y=${next}" aria-label="السنة التالية">${ICON.prev}</a>` : '<span class="iconbtn"></span>'}
   </div>`;
+}
+
+/** Twelve bars: how much of each month's contributions came in. */
+function collectChart(M, y) {
+  const cur = curPeriod();
+  const cols = M.fyMonths(y).map((p) => {
+    const mo = M.month(p);
+    const pct = mo.expected ? Math.min(100, Math.round((mo.collected * 100) / mo.expected)) : (mo.collected ? 100 : 0);
+    const cls = (p > cur ? ' fut' : pct >= 100 ? ' full' : pct < 50 ? ' low' : '') + (p === cur ? ' now' : '');
+    return `<a class="bcol${cls}" href="#/month?p=${p}" aria-label="${esc(fmtP(p))}: ${pct}%">
+      <span class="bval">${p > cur && !mo.collected ? '' : pct + '%'}</span>
+      <span class="bbar"><span style="height:${Math.max(pct, 2)}%"></span></span>
+      <span class="blab">${esc(MONTHS[(p % 100) - 1])}</span></a>`;
+  }).join('');
+  return `<div class="card"><div class="row-between"><b>تحصيل الاشتراكات</b><span class="muted">المحصّل من المستحق لكل شهر</span></div>
+    <div class="bchart">${cols}</div></div>`;
+}
+
+/** Twelve bars: the expenses of each month of the year. */
+function expenseChart(M, y, list) {
+  const sums = M.fyMonths(y).map((p) => [p, list.filter((t) => periodOfDay(t.epochDay) === p).reduce((a, t) => a + t.amount, 0)]);
+  const max = Math.max(1, ...sums.map((x) => x[1]));
+  return `<div class="card"><b>المصاريف حسب الشهر</b><div class="bchart exp">${sums.map(([p, v]) => `<div class="bcol${p === curPeriod() ? ' now' : ''}">
+      <span class="bval">${v ? esc(fmtN(Math.round(v / 1000))) + 'k' : ''}</span>
+      <span class="bbar"><span style="height:${v ? Math.max(4, Math.round((v * 100) / max)) : 0}%"></span></span>
+      <span class="blab">${esc(MONTHS[(p % 100) - 1])}</span></div>`).join('')}</div></div>`;
+}
+
+/** A list grouped by month, newest first, with each month's total. */
+function byMonthList(M, list, empty) {
+  if (!list.length) return `<div class="list"><div class="item muted">${esc(empty)}</div></div>`;
+  const groups = [];
+  list.forEach((t) => {
+    const p = periodOfDay(t.epochDay);
+    if (!groups.length || groups[groups.length - 1].p !== p) groups.push({ p, items: [] });
+    groups[groups.length - 1].items.push(t);
+  });
+  return `<div class="list">${groups.map((g) => `<div class="item group"><b class="grow">${esc(fmtP(g.p))}</b>
+    <span class="muted">${esc(money(g.items.reduce((a, t) => a + t.amount, 0)))}</span></div>${g.items.map((t) => txnRow(M, t)).join('')}`).join('')}</div>`;
 }
 
 function statCard(label, value, cls, icon, href, sub, textOnly) {
@@ -781,6 +880,7 @@ const SCREENS = {
           ${statCard('إجمالي المستحقات', Y.arrears + Y.before, Y.arrears + Y.before ? 'warn' : 'income', ICON.clock, '', Y.before ? 'السنة ' + money(Y.arrears) + ' + السابقة ' + money(Y.before) : (isNow ? 'حتى نهاية الشهر الماضي' : ''))}
           ${statCard('التبرعات', Y.donations, 'income', ICON.gift, '#/expenses?y=' + y)}
         </div>
+        ${collectChart(M, y)}
         ${isNow ? `<a class="card month-card" href="#/month">
           <div class="row-between"><b>اشتراكات ${esc(fmtP(p))}</b><span class="pill">${pct}%</span></div>
           <div class="progress"><div style="width:${pct}%"></div></div>
@@ -810,10 +910,11 @@ const SCREENS = {
           ${statCard('مصاريف السنة', Y.expenses, 'expense', ICON.receipt, '', ex.length + ' عملية')}
           ${statCard('تبرعات السنة', Y.donations, 'income', ICON.gift, '', dn.length + ' عملية')}
         </div>
+        ${ex.length ? expenseChart(M, y, ex) : ''}
         <h2>المصاريف <span class="count">${ex.length}</span></h2>
-        <div class="list">${ex.map((t) => txnRow(M, t)).join('') || '<div class="item muted">لا توجد مصاريف في هذه السنة</div>'}</div>
+        ${byMonthList(M, ex, 'لا توجد مصاريف في هذه السنة')}
         <h2>التبرعات <span class="count">${dn.length}</span> <a class="link" href="#/txn?type=DONATION">＋ تبرع</a></h2>
-        <div class="list">${dn.map((t) => txnRow(M, t)).join('') || '<div class="item muted">لا توجد تبرعات في هذه السنة</div>'}</div>`,
+        ${byMonthList(M, dn, 'لا توجد تبرعات في هذه السنة')}`,
     };
   },
 
@@ -856,10 +957,10 @@ const SCREENS = {
         </div>
         <form class="card" data-form="pay" data-id="${m.id}">
           <label class="field"><span>المبلغ المدفوع (${esc(M.st.currency)}) *</span>
-            <input name="amount" inputmode="numeric" value="${owedToNow > 0 ? owedToNow : feeAt(m, from) || ''}" autocomplete="off"></label>
+            <input name="amount" inputmode="numeric" value="${owedToNow > 0 ? owedToNow : feeAt(m, from) || ''}" autocomplete="off"><span class="hint" data-amount-hint></span></label>
           <div class="quick">${owedToNow > 0 ? `<button type="button" class="chip" data-all="${owedToNow}">كل المستحق</button>` : ''}${[1, 2, 3, 6, 12].map((n) => `<button type="button" class="chip" data-months="${n}">${n === 1 ? 'شهر' : n + ' أشهر'}</button>`).join('')}</div>
-          <label class="field"><span>يُحسب ابتداءً من شهر</span><input type="month" name="from" value="${pToIso(from)}"></label>
-          <label class="field"><span>تاريخ الدفع</span><input type="date" name="date" value="${dayToIso(todayDay())}"></label>
+          ${monthField('يُحسب ابتداءً من شهر', 'from', from)}
+          ${dateField('تاريخ الدفع', 'date', todayDay())}
           <label class="field"><span>ملاحظة</span><input name="note"></label>
           <div class="spread" data-spread></div>
           <div class="err" data-err></div>
@@ -962,10 +1063,11 @@ const SCREENS = {
             ${m.phone ? `<a class="income" href="tel:${esc(m.phone)}">${ICON.phone} ${esc(m.phone)}</a>` : '<a class="muted" href="#/member-edit?id=' + m.id + '">＋ أضف رقم الهاتف</a>'}
           </div>
         </div>
-        ${m.active && (st.unpaid.length || m.phone) ? `<div class="actions-row">
-          ${st.unpaid.length ? `<button class="btn light" data-act="remind" data-id="${m.id}">${ICON.chat} تذكير${waPhone(m.phone) ? ' واتساب' : ''}</button>` : ''}
+        <div class="actions-row">
+          ${m.active && st.unpaid.length ? `<button class="btn light" data-act="remind" data-id="${m.id}">${ICON.chat} تذكير</button>` : ''}
+          <button class="btn light" data-act="statement" data-id="${m.id}" data-y="${gy}">${ICON.receipt} كشف حساب</button>
           ${m.phone ? `<a class="btn light" href="tel:${esc(m.phone)}">${ICON.phone} اتصال</a>` : ''}
-        </div>` : ''}
+        </div>
         ${yearGrid(M, m, gy)}
         <div class="stats">
           ${statCard('الاشتراك الشهري', feeAt(m, curPeriod()), '', ICON.coins)}
@@ -996,11 +1098,11 @@ const SCREENS = {
         ${m ? `<div class="sub-card">
             <div class="row-between"><span>الاشتراك الشهري الآن</span><b>${esc(money(feeNow))}</b></div>
             <label class="field"><span>مبلغ جديد (اتركه فارغاً إن لم يتغير)</span><input name="fee" inputmode="numeric" autocomplete="off"></label>
-            <label class="field"><span>ابتداءً من شهر</span><input type="month" name="feeFrom" value="${pToIso(cur)}"></label>
+            ${monthField('ابتداءً من شهر', 'feeFrom', cur)}
             <div class="muted">الأشهر التي قبله تبقى بالمبلغ القديم.</div>
           </div>`
         : `<label class="field"><span>الاشتراك الشهري *</span><input name="fee" inputmode="numeric" value="${feeNow > 0 ? feeNow : ''}"></label>
-          <label class="field"><span>شهر الانتساب</span><input type="month" name="joined" value="${pToIso(cur)}"></label>
+          ${monthField('شهر الانتساب', 'joined', cur)}
           <label class="check" data-exempt-box><input type="checkbox" name="exempt" checked> <span data-exempt-text></span></label>`}
         <label class="field"><span>ملاحظات</span><input name="notes" value="${esc(m ? m.notes : '')}"></label>
         ${m ? `<label class="check"><input type="checkbox" name="active" ${m.active ? 'checked' : ''}> عضو نشط</label>` : ''}
@@ -1090,10 +1192,13 @@ const SCREENS = {
           <div class="muted">الإعفاء يكون فقط للأشهر التي سبقت الانتساب. يمكنك حذفه من الزر أعلاه.</div></div>`,
       };
     }
-    const memberId = t ? t.memberId : null;
     const types = t ? [type] : ['EXPENSE', 'DONATION'];
     const monthly = type === 'CONTRIBUTION';
-    const members = M.members.filter((m) => m.active || m.id === memberId);
+    const [item, forWhom] = t && t.type === 'EXPENSE' ? splitFor(t.category) : ['', ''];
+    // older entries named a member instead of a text
+    const who = t && t.memberId !== null && t.memberId !== undefined ? (M.names.get(t.memberId) || '') : '';
+    const donor = t && t.type === 'DONATION' ? (t.category || who) : '';
+    const cats = usedCats(M);
     return {
       title: t ? 'تعديل ' + TYPES[type] : TYPES[type] + ' جديد',
       back: true,
@@ -1101,17 +1206,21 @@ const SCREENS = {
       body: `<form class="card" data-form="txn" data-id="${t ? t.id : 0}">
         <div class="chips">${types.map((k) => `<label><input type="radio" name="type" value="${k}" ${k === type ? 'checked' : ''}>
           <span class="chip">${TYPES[k]}</span></label>`).join('')}</div>
-        <label class="field"><span data-member-label>العضو</span>
-          <select name="member" ${monthly ? 'disabled' : ''}><option value="0">— بدون عضو —</option>
-          ${members.map((m) => `<option value="${m.id}" ${m.id === memberId ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-          </select></label>
-        ${monthly ? `<label class="field"><span>عن شهر</span><input type="month" name="period" value="${pToIso(t.period)}"></label>` : ''}
+        ${monthly ? `<div class="field"><span>العضو</span><div class="static">${esc(who)}</div></div>
+          ${monthField('عن شهر', 'period', t.period)}` : ''}
         <label class="field"><span>المبلغ (${esc(M.st.currency)}) *</span>
-          <input name="amount" inputmode="numeric" value="${t ? t.amount : ''}"></label>
-        <label class="field"><span>التاريخ</span><input type="date" name="date" value="${dayToIso(t ? t.epochDay : todayDay())}"></label>
-        <label class="field" data-show="category"><span data-cat-label>البند</span>
-          <input name="category" list="cats" value="${esc(t ? t.category : '')}">
-          <datalist id="cats">${usedCats(M).map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+          <input name="amount" inputmode="numeric" autocomplete="off" value="${t ? t.amount : ''}"><span class="hint" data-amount-hint></span></label>
+        ${dateField('التاريخ', 'date', t ? t.epochDay : todayDay())}
+        <div data-show="EXPENSE">
+          <label class="field"><span>البند</span><input name="category" list="cats" autocomplete="off" value="${esc(item)}"></label>
+          <datalist id="cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+          <div class="quick">${cats.slice(0, 8).map((c) => `<button type="button" class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+          <label class="field"><span>لصالح</span><input name="forWhom" autocomplete="off" placeholder="اسم المستفيد أو الجهة (اختياري)" value="${esc(forWhom || (t && t.type === 'EXPENSE' ? who : ''))}"></label>
+        </div>
+        <div data-show="DONATION">
+          <label class="field"><span>المتبرع</span><input name="donor" list="names" autocomplete="off" placeholder="اسم المتبرع أو الجهة" value="${esc(donor)}"></label>
+          <datalist id="names">${M.members.map((m) => `<option value="${esc(m.name)}">`).join('')}</datalist>
+        </div>
         <label class="field"><span>ملاحظة</span><input name="note" value="${esc(t ? t.note : '')}"></label>
         <div class="err" data-err></div>
         <button class="btn block">حفظ</button>
@@ -1120,11 +1229,7 @@ const SCREENS = {
         const form = $('[data-form="txn"]');
         const upd = () => {
           const ty = form.type.value;
-          const noMember = form.member.value === '0';
-          form.querySelector('[data-show="category"]').classList.toggle('hidden', !(ty === 'EXPENSE' || (ty === 'DONATION' && noMember)));
-          form.querySelector('[data-cat-label]').textContent = ty === 'EXPENSE' ? 'البند' : 'اسم المتبرع / الجهة';
-          form.querySelector('[data-member-label]').textContent =
-            ty === 'CONTRIBUTION' ? 'العضو' : ty === 'DONATION' ? 'العضو المتبرع (اختياري)' : 'لصالح عضو (اختياري)';
+          form.querySelectorAll('[data-show]').forEach((el) => el.classList.toggle('hidden', el.dataset.show !== ty));
         };
         form.addEventListener('change', upd);
         upd();
@@ -1161,7 +1266,7 @@ const SCREENS = {
           <label class="field"><span>اسم الصندوق</span><input name="fundName" value="${esc(s.fundName)}" required></label>
           <label class="field"><span>العملة</span><input name="currency" value="${esc(s.currency)}" required></label>
           <label class="field"><span>الاشتراك الافتراضي للأعضاء الجدد</span><input name="defaultFee" inputmode="numeric" value="${s.defaultFee || ''}"></label>
-          <label class="field"><span>شهر بداية حساب المتأخرات</span><input type="month" name="startPeriod" value="${pToIso(s.startPeriod)}"></label>
+          ${monthField('شهر بداية حساب المتأخرات', 'startPeriod', s.startPeriod)}
           <div class="err" data-err></div>
           <button class="btn block">حفظ الإعدادات</button>
         </form>` : ''}
@@ -1245,7 +1350,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v13 • ' + navigator.userAgent);
+  line('app v14 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -1337,6 +1442,38 @@ function receiptText(M, m, amount, parts, epochDay) {
   ].join('\n');
 }
 
+/** One member's fiscal year, month by month, ready to send. */
+function statementText(M, m, y) {
+  const cur = curPeriod();
+  const lines = ['📄 كشف حساب — ' + m.name, M.st.fundName + ' • السنة المالية ' + M.fyLabel(y), ''];
+  let paidY = 0;
+  M.fyMonths(y).forEach((p) => {
+    const fee = feeAt(m, p);
+    const paid = M.paidFor(m.id, p);
+    paidY += paid;
+    let st;
+    if (M.isExempt(m.id, p)) st = 'معفى';
+    else if (p < M.start(m) || (p > cur && !paid)) return;
+    else if (fee > 0 && paid >= fee) st = '✅ ' + money(paid);
+    else if (paid > 0) st = '🟠 ' + money(paid) + ' من ' + money(fee);
+    else if (!m.active) return;
+    else st = (p === cur ? '⏳ لم يُدفع بعد (' : '❌ لم يُدفع (') + money(fee) + ')';
+    lines.push(fmtP(p) + ': ' + st);
+  });
+  // «مارس 2026 – نوفمبر 2026: معفى» instead of nine lines
+  for (let i = 3; i < lines.length; i++) {
+    let j = i;
+    while (j + 1 < lines.length && lines[j + 1].endsWith(': معفى') && lines[i].endsWith(': معفى')) j++;
+    if (j > i) lines.splice(i, j - i + 1, lines[i].replace(': معفى', '') + ' – ' + lines[j]);
+  }
+  const ya = M.yearArrears(m, y);
+  const all = M.stats(m).arrears;
+  lines.push('', 'المدفوع لهذه السنة: ' + money(paidY), 'متأخرات السنة: ' + money(ya));
+  if (all !== ya) lines.push('كل المتأخرات حتى نهاية الشهر الماضي: ' + money(all));
+  lines.push('جزاكم الله خيرا');
+  return lines.join('\n');
+}
+
 function unpaidListText(M, p) {
   const mo = M.month(p);
   const lines = ['📋 اشتراكات ' + fmtP(p) + ' — ' + M.st.fundName,
@@ -1376,10 +1513,20 @@ const ACTIONS = {
   },
   'share-month'(el) { shareText(unpaidListText(model(), Number(el.dataset.p))); },
   'delete-txn'(el) {
-    const id = Number(el.dataset.id);
-    if (!ask('حذف هذه العملية نهائياً؟')) return;
-    write({ op: 'deleteTxn', id });
+    const M = model();
+    const id = realId(Number(el.dataset.id));
+    const t = M.txns.find((x) => x.id === id);
+    if (!t || !ask('حذف هذه العملية؟')) return;
+    hold();
+    const op = write({ op: 'deleteTxn', id });
+    DELETED.set(op, t);
     ACTIONS.back();
+    savedToast('حُذفت العملية', [op]);
+  },
+  statement(el) {
+    const M = model();
+    const m = M.member(Number(el.dataset.id));
+    if (m) sendTo(m.phone, statementText(M, m, Number(el.dataset.y) || M.fyNow));
   },
   'delete-member'(el) {
     const M = model();
@@ -1392,9 +1539,12 @@ const ACTIONS = {
       }
       return;
     }
-    if (!ask('حذف ' + m.name + ' نهائياً؟')) return;
-    write({ op: 'deleteMember', id: m.id });
+    if (!ask('حذف ' + m.name + '؟')) return;
+    hold();
+    const op = write({ op: 'deleteMember', id: m.id });
+    DELETED.set(op, m);
     go('#/members');
+    savedToast('حُذف ' + m.name, [op]);
   },
   unlink() {
     const warn = S.outbox.length ? '\nتنبيه: ' + S.outbox.length + ' تغيير لم يُرسل بعد وسيضيع.' : '';
@@ -1467,7 +1617,7 @@ const FORMS = {
   },
   member(form, err) {
     const M = model();
-    const id = Number(form.dataset.id);
+    const id = realId(Number(form.dataset.id));
     const name = form.name.value.replace(/\s+/g, ' ').trim();
     const feeText = form.fee.value.trim();
     const fee = feeText ? toAmount(feeText) : null;
@@ -1533,21 +1683,24 @@ const FORMS = {
   },
   txn(form, err) {
     const M = model();
-    const id = Number(form.dataset.id);
+    const id = realId(Number(form.dataset.id));
     const t = id ? M.txns.find((x) => x.id === id) : null;
+    if (id && !t) return err('هذه العملية لم تعد موجودة');
     const type = form.type.value;
-    const memberId = type === 'CONTRIBUTION' ? t.memberId : Number(form.member.value) || null;
     const amount = toAmount(form.amount.value);
     const epochDay = isoToDay(form.date.value);
     const period = type === 'CONTRIBUTION' ? isoToP(form.period.value) : null;
+    let category = '';
+    if (type === 'EXPENSE') category = joinFor(form.category.value, form.forWhom.value);
+    else if (type === 'DONATION') category = form.donor.value.replace(/\s+/g, ' ').trim();
     if (!(amount > 0)) return err('أدخل مبلغاً صحيحاً');
     if (type === 'CONTRIBUTION' && !period) return err('اختر الشهر');
     if (epochDay === null) return err('اختر التاريخ');
-    const withCat = type === 'EXPENSE' || (type === 'DONATION' && !memberId);
+    if (type === 'EXPENSE' && !category) return err('اكتب البند أو لصالح من');
     if (!id) hold();
     const op = write({ op: 'txn', data: {
-      id: id || tempId(), type, amount, epochDay, memberId, period,
-      category: withCat ? form.category.value.trim() : '', note: form.note.value.trim(),
+      id: id || tempId(), type, amount, epochDay, memberId: type === 'CONTRIBUTION' ? t.memberId : null, period,
+      category, note: form.note.value.trim(),
     } });
     ACTIONS.back();
     if (id) toast('حُفظ التعديل ✓');
@@ -1583,6 +1736,39 @@ document.addEventListener('submit', (e) => {
 });
 
 /* ------------------------------------------------------------- start */
+
+/* small helpers for every form */
+function amountHint(input) {
+  const box = input.form && input.form.querySelector('[data-amount-hint]');
+  if (!box) return;
+  const v = toAmount(input.value);
+  box.textContent = input.value.trim() && v > 0 ? '= ' + money(v) : '';
+}
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.name === 'amount') amountHint(el);
+  if (el.closest && el.closest('.pickbox')) refreshPick(el);
+});
+document.addEventListener('change', (e) => {
+  if (e.target.closest && e.target.closest('.pickbox')) refreshPick(e.target);
+});
+document.addEventListener('click', (e) => {
+  const day = e.target.closest('[data-day]');
+  if (day) {
+    const input = day.form && day.form.elements[day.dataset.for];
+    if (input) {
+      input.value = dayToIso(todayDay() - Number(day.dataset.day));
+      refreshPick(input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return;
+  }
+  const cat = e.target.closest('[data-cat]');
+  if (cat && cat.form) {
+    cat.form.category.value = cat.dataset.cat;
+    cat.form.category.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+});
 
 window.addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', () => {

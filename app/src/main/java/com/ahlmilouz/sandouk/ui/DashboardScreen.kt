@@ -143,6 +143,12 @@ fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                     )
                 }
             }
+            item {
+                CollectChart(state, year) { p ->
+                    MonthRequest.period = p
+                    nav.openTab("month")
+                }
+            }
             if (isNow) {
                 item {
                     Card(Modifier.fillMaxWidth().clickable { nav.openTab("month") }) {

@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -178,6 +179,7 @@ fun MembersScreen(state: FundState, nav: NavController) {
 @Composable
 fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, id: Long) {
     val context = LocalContext.current
+    val toaster = LocalToaster.current
     val member = state.member(id)
     var gridYear by rememberSaveable { mutableIntStateOf(state.fyNow) }
     var deleting by remember { mutableStateOf(false) }
@@ -248,27 +250,33 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
                     }
                 }
             }
-            if (member.active && (st.unpaidPeriods.isNotEmpty() || member.phone.isNotBlank())) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (st.unpaidPeriods.isNotEmpty()) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (member.active && st.unpaidPeriods.isNotEmpty()) {
                             OutlinedButton(
                                 onClick = { sendTo(context, member.phone, state.remindText(member)) },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.Notifications, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (waPhone(member.phone).isNotEmpty()) "تذكير واتساب" else "تذكير")
+                                Spacer(Modifier.width(4.dp))
+                                Text("تذكير", maxLines = 1)
                             }
+                        }
+                        OutlinedButton(
+                            onClick = { sendTo(context, member.phone, state.statementText(member, shownYear)) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("كشف حساب", maxLines = 1)
                         }
                         if (member.phone.isNotBlank()) {
                             OutlinedButton(onClick = { dial(context, member.phone) }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Filled.Phone, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("اتصال")
+                                Spacer(Modifier.width(4.dp))
+                                Text("اتصال", maxLines = 1)
                             }
                         }
-                    }
                 }
             }
             item {
@@ -366,11 +374,12 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
         } else {
             ConfirmDialog(
                 title = "حذف العضو",
-                text = "هل تريد حذف ${member.name} نهائياً؟",
+                text = "هل تريد حذف ${member.name}؟",
                 confirmLabel = "حذف",
                 onConfirm = {
-                    vm.deleteMember(member)
+                    val token = vm.deleteMember(member)
                     nav.popBackStack()
+                    toaster.saved("حُذف ${member.name}", vm, token)
                 },
                 onDismiss = { deleting = false },
             )
@@ -382,7 +391,8 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
 @Composable
 fun MemberEditScreen(state: FundState, vm: FundViewModel, nav: NavController, id: Long) {
     val toaster = LocalToaster.current
-    val initial = remember(id) { if (id != 0L) state.member(id) else null }
+    // the latest copy (a sync may have brought a newer fee history)
+    val initial = if (id != 0L) state.member(id) else null
     val cur = currentPeriod()
     var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
     var phone by rememberSaveable { mutableStateOf(initial?.phone ?: "") }

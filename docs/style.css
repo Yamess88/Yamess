@@ -194,8 +194,8 @@ a.item:active { background: var(--line); }
 .quick { display: flex; gap: 6px; flex-wrap: wrap; margin: -2px 0 6px; }
 .quick .chip { padding: 4px 12px; font-size: 13px; }
 
-label.field { display: block; margin: 12px 0; }
-label.field > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+.field { display: block; margin: 12px 0; }
+.field > span:first-child { display: block; font-size: 13px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
 .field input, .field select, .field textarea, .search {
   width: 100%; padding: 12px 13px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--card);
   font-size: 16px; -webkit-appearance: none; appearance: none;
@@ -266,3 +266,29 @@ label.check input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: va
 .legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-inline-end: 5px; vertical-align: -1px; }
 .legend .ok::before { background: var(--income); } .legend .part::before { background: var(--warn); }
 .legend .due::before { background: var(--expense); } .legend .ex::before { background: rgba(127, 127, 127, .4); }
+
+/* date and month fields: the phone's picker, shown in Arabic */
+.pickbox { position: relative; display: block; }
+.pickbox .pick-text {
+  display: block; width: 100%; padding: 12px 13px; border: 1.5px solid var(--line); border-radius: 12px;
+  background: var(--card); color: var(--text); font-size: 16px; font-weight: 400; min-height: 48px;
+}
+.pickbox input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; padding: 0; border: 0; -webkit-appearance: none; appearance: none; }
+.pickbox:focus-within .pick-text { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.field .hint { display: block; font-size: 12.5px; color: var(--muted); margin-top: 4px; min-height: 1em; }
+.field .static { padding: 10px 2px; font-weight: 700; }
+.quick .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* month charts */
+.bchart { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; align-items: end; margin-top: 10px; }
+.bcol { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; color: inherit; text-decoration: none; }
+.bval { font-size: 9px; color: var(--muted); height: 12px; white-space: nowrap; }
+.bbar { position: relative; width: 100%; max-width: 22px; height: 72px; background: var(--line); border-radius: 6px; overflow: hidden; display: block; }
+.bbar > span { position: absolute; bottom: 0; left: 0; right: 0; background: var(--primary-2); border-radius: 6px 6px 0 0; }
+.bcol.low .bbar > span { background: var(--warn); }
+.bcol.full .bbar > span { background: var(--income); }
+.bcol.fut { opacity: .45; }
+.bcol.now .blab { color: var(--primary); font-weight: 800; }
+.bchart.exp .bbar > span { background: var(--expense); }
+.blab { font-size: 9px; color: var(--muted); white-space: nowrap; overflow: hidden; max-width: 100%; }
+.item.group { background: var(--bg); padding-top: 8px; padding-bottom: 8px; font-size: 13.5px; }

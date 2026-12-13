@@ -126,16 +126,19 @@ fun EmptyHint(text: String) {
 @Composable
 fun TxnRow(t: Txn, state: FundState, onClick: () -> Unit) {
     val who = t.memberId?.let { state.memberNames[it] ?: "عضو محذوف" }
+    val (item, forWhom) = if (t.type == TxType.EXPENSE) splitFor(t.category) else "" to ""
+    val beneficiary = forWhom.ifBlank { who.orEmpty() }
     val title = when (t.type) {
         TxType.CONTRIBUTION -> "${t.type.label} — ${who ?: ""}"
-        TxType.DONATION -> "${t.type.label} — ${who ?: t.category.ifBlank { "متبرع" }}"
-        TxType.EXPENSE -> "${t.type.label} — ${t.category.ifBlank { "بدون بند" }}"
+        TxType.DONATION -> "${t.type.label} — ${t.category.ifBlank { who ?: "متبرع" }}"
+        // the colour says it is an expense: the line shows what it was for
+        TxType.EXPENSE -> item.ifBlank { if (beneficiary.isNotBlank()) "لصالح $beneficiary" else "مصروف" }
         TxType.EXEMPTION -> "${t.type.label} — ${who ?: ""}"
     }
     val details = buildList {
         add(Fmt.date(t.epochDay))
         t.period?.let { add("عن شهر ${Fmt.period(it)}") }
-        if (t.type == TxType.EXPENSE && who != null) add("لصالح $who")
+        if (t.type == TxType.EXPENSE && item.isNotBlank() && beneficiary.isNotBlank()) add("لصالح $beneficiary")
         if (t.note.isNotBlank()) add(t.note)
     }.joinToString(" • ")
     val color = if (t.type.isIncome) IncomeColor else ExpenseColor

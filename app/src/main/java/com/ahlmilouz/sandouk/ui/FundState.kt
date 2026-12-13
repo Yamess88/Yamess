@@ -297,8 +297,10 @@ data class FundState(
 
     /** Expense items used before, most used first, then the usual ones. */
     fun usedCategories(): List<String> {
-        val n = txns.filter { it.type == TxType.EXPENSE && it.category.isNotBlank() }
-            .groupingBy { it.category }.eachCount()
+        val n = txns.filter { it.type == TxType.EXPENSE }
+            .map { splitFor(it.category).first }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }.eachCount()
         val seen = n.entries.sortedByDescending { it.value }.take(40).map { it.key }
         return seen + EXPENSE_CATEGORIES.filter { it !in n }
     }
@@ -370,6 +372,52 @@ data class FundState(
         ).joinToString("\n")
     }
 
+    /** One member's fiscal year, month by month, ready to send. */
+    fun statementText(m: Member, y: Int): String {
+        val cur = currentPeriod()
+        val rows = mutableListOf<Pair<Int, String>>()
+        var paidY = 0L
+        fyMonths(y).forEach { p ->
+            val fee = feeAt(m, p)
+            val paid = paidFor(m.id, p)
+            paidY += paid
+            val st = when {
+                isExempt(m.id, p) -> "معفى"
+                p < memberStart(m) || (p > cur && paid == 0L) -> null
+                fee > 0 && paid >= fee -> "✅ ${money(paid)}"
+                paid > 0 -> "🟠 ${money(paid)} من ${money(fee)}"
+                !m.active -> null
+                p == cur -> "⏳ لم يُدفع بعد (${money(fee)})"
+                else -> "❌ لم يُدفع (${money(fee)})"
+            }
+            if (st != null) rows += p to st
+        }
+        val lines = mutableListOf("📄 كشف حساب — ${m.name}", "${settings.fundName} • السنة المالية ${fyLabel(y)}", "")
+        var i = 0
+        while (i < rows.size) {
+            var j = i
+            // a run of exempt months on one line
+            while (rows[i].second == "معفى" && j + 1 < rows.size && rows[j + 1].second == "معفى") j++
+            lines += if (j > i) "${Fmt.period(rows[i].first)} – ${Fmt.period(rows[j].first)}: معفى"
+            else "${Fmt.period(rows[i].first)}: ${rows[i].second}"
+            i = j + 1
+        }
+        val ya = yearArrears(m, y)
+        val all = stats(m).arrears
+        lines += ""
+        lines += "المدفوع لهذه السنة: ${money(paidY)}"
+        lines += "متأخرات السنة: ${money(ya)}"
+        if (all != ya) lines += "كل المتأخرات حتى نهاية الشهر الماضي: ${money(all)}"
+        lines += "جزاكم الله خيرا"
+        return lines.joinToString("\n")
+    }
+
+    /** Expenses of each month of a fiscal year. */
+    fun monthlyExpenses(y: Int): List<Pair<Int, Long>> {
+        val sums = txns.filter { it.type == TxType.EXPENSE }.groupBy { periodOfEpochDay(it.epochDay) }
+        return fyMonths(y).map { p -> p to (sums[p]?.sumOf { it.amount } ?: 0L) }
+    }
+
     fun unpaidListText(p: Int): String {
         val mo = monthSummary(p)
         val lines = mutableListOf(
@@ -384,6 +432,27 @@ data class FundState(
             lines += "الجميع دفع ✓ جزاكم الله خيرا"
         }
         return lines.joinToString("\n")
+    }
+}
+
+/* An expense has one text in the manager's file: «البند — لصالح فلان». */
+private const val FOR_SEP = " — لصالح "
+
+/** (item, for whom) out of an expense's text. */
+fun splitFor(text: String): Pair<String, String> {
+    val i = text.indexOf(FOR_SEP)
+    if (i >= 0) return text.substring(0, i) to text.substring(i + FOR_SEP.length)
+    if (text.startsWith("لصالح ")) return "" to text.removePrefix("لصالح ")
+    return text to ""
+}
+
+fun joinFor(item: String, who: String): String {
+    val a = item.replace(Regex("\\s+"), " ").trim()
+    val b = who.replace(Regex("\\s+"), " ").trim()
+    return when {
+        b.isEmpty() -> a
+        a.isEmpty() -> "لصالح $b"
+        else -> a + FOR_SEP + b
     }
 }
 
