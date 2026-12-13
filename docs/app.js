@@ -582,6 +582,7 @@ const SCREENS = {
             <form data-form="link">
               <label class="field"><span>رابط Web App</span><input name="url" type="url" dir="ltr" placeholder="https://script.google.com/macros/s/…/exec" required></label>
               <label class="field"><span>رمز الربط</span><input name="key" dir="ltr" autocapitalize="off" autocomplete="off" required></label>
+              <label class="field" data-backup hidden><span>ملف النسخة الاحتياطية (يُرفع إلى الجدول الفارغ)</span><input name="backup" type="file" accept=".json,application/json"></label>
               <div class="err" data-err></div>
               <button class="btn block">اختبار الاتصال والربط</button>
             </form>`}
@@ -622,6 +623,17 @@ function installHint(always) {
 }
 
 /* ------------------------------------------------------------ actions */
+
+function readBackup(text) {
+  let root;
+  try { root = JSON.parse(text); } catch (e) { root = null; }
+  if (!root || root.app !== 'sandouk-milouz' || !root.settings || !Array.isArray(root.members) || !Array.isArray(root.transactions)) {
+    throw new Error('الملف ليس نسخة احتياطية لهذا التطبيق');
+  }
+  const settings = Object.assign({}, root.settings);
+  if (settings.fundName) settings.fundName = String(settings.fundName).replace('ميلوز', 'ميلود');
+  return { settings, members: root.members, transactions: root.transactions };
+}
 
 function ask(text) {
   return window.confirm(text);
@@ -711,7 +723,22 @@ const FORMS = {
       S.url = url;
       const info = await callSheet('GET', { key });
       if (!info.members && !info.transactions) {
-        throw new Error('الجدول فارغ. ارفع البيانات أولاً من تطبيق أندرويد (الإعدادات ← الربط ← رفع بيانات التطبيق).');
+        const file = form.backup.files && form.backup.files[0];
+        if (!file) {
+          form.querySelector('[data-backup]').hidden = false;
+          throw new Error('الجدول فارغ. اختر ملف النسخة الاحتياطية (miloud-backup.json) ثم اضغط الزر مرة أخرى، أو ارفع البيانات من تطبيق أندرويد.');
+        }
+        const data = readBackup(await file.text());
+        if (!ask('سيُرفع إلى الجدول: ' + data.members.length + ' عضو و ' + data.transactions.length + ' عملية. متابعة؟')) {
+          throw new Error('أُلغي الرفع');
+        }
+        Object.assign(S, defaults(), { url, key });
+        S.outbox.push({ opId: uuid(), op: 'replaceAll', data });
+        save();
+        await sync();
+        if (status.state !== 'ok') throw new Error(status.msg);
+        go('#/home');
+        return;
       }
       if (!ask('تم الاتصال بـ «' + info.name + '»: ' + info.members + ' عضو و ' + info.transactions + ' عملية.\nتنزيل البيانات إلى هذا الجهاز؟')) {
         throw new Error('أُلغي الربط');
