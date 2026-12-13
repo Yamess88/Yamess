@@ -888,7 +888,8 @@ const SCREENS = {
         </a>
         ${mo.unpaid.length ? `<h2>لم يدفعوا هذا الشهر <span class="count">${mo.unpaid.length}</span></h2><div class="list">
           ${mo.unpaid.slice(0, 8).map((x) => `<div class="item">${avatar(x.m.name)}<div class="grow"><div class="title">${esc(x.m.name)}</div>
-            <div class="sub">عليه ${esc(money(M.stats(x.m).arrears + x.due - x.paid))}</div></div>
+            ${((ar) => (ar ? `<div class="sub"><b class="warn">متأخرات ${esc(money(ar))}</b></div>` : ''))(M.stats(x.m).arrears)}
+            <div class="sub wrap">${esc(MONTHS[(p % 100) - 1])}: ${esc(money(x.due - x.paid))} <span class="nowrap">(لم يُستحق بعد)</span></div></div>
             <button class="iconbtn soft" data-act="remind" data-id="${x.m.id}" aria-label="تذكير">${ICON.chat}</button>
             <a class="btn small light" href="#/pay?member=${x.m.id}">تسجيل</a></div>`).join('')}
           ${mo.unpaid.length > 8 ? `<a class="item more" href="#/month">عرض الكل (${mo.unpaid.length}) ←</a>` : ''}
@@ -1350,7 +1351,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v15 • ' + navigator.userAgent);
+  line('app v16 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }

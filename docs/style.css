@@ -147,6 +147,8 @@ h2 .link { margin-inline-start: auto; font-size: 13px; color: var(--primary); fo
 .item .grow, .grow { flex: 1; min-width: 0; }
 .item .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .sub { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .sub.wrap { white-space: normal; }
+.nowrap { white-space: nowrap; }
 .item .amt { font-weight: 700; white-space: nowrap; }
 .item.more { justify-content: center; color: var(--primary); font-weight: 600; font-size: 14px; }
 .item.dim { opacity: .6; }

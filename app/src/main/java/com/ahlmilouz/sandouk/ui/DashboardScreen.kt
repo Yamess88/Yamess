@@ -186,7 +186,14 @@ fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                             leadingContent = { Avatar(row.member.name) },
                             headlineContent = { Text(row.member.name) },
                             supportingContent = {
-                                Text("عليه ${state.money(state.stats(row.member).arrears + row.due - row.paid)}")
+                                // dues stop at last month; the running month is shown apart
+                                val arrears = state.stats(row.member).arrears
+                                Column {
+                                    if (arrears > 0) {
+                                        Text("متأخرات ${state.money(arrears)}", color = WarnColor, fontWeight = FontWeight.Bold)
+                                    }
+                                    Text("${Fmt.monthName(period)}: ${state.money(row.due - row.paid)} (لم\u00A0يُستحق\u00A0بعد)")
+                                }
                             },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
