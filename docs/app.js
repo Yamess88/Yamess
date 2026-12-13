@@ -246,12 +246,18 @@ function jsonp(params) {
       el.remove();
       fn(v);
     };
-    const notScript = async () => finish(reject, (await reachable())
-      ? new Error('الرابط يعمل لكنه لا يرد كسكربت الصندوق الجديد. الصق آخر نسخة من Code.gs ثم: Deploy ← Manage deployments ← ✏️ ← Version: New version ← Deploy. (رمز: JS)')
-      : netError());
-    window[cb] = (r) => finish(resolve, r);
-    el.onerror = notScript;
-    el.onload = () => setTimeout(() => { if (!done) notScript(); }, 0);
+    let jsErr = '';
+    const onJsErr = (ev) => { if (ev && ev.filename && ev.filename.indexOf('google') >= 0) jsErr = String(ev.message || '').slice(0, 60); };
+    window.addEventListener('error', onJsErr);
+    const notScript = async (how) => {
+      window.removeEventListener('error', onJsErr);
+      finish(reject, (await reachable())
+        ? new Error('الرابط يعمل لكنه لا يرد كسكربت الصندوق الجديد. الصق آخر نسخة من Code.gs ثم: Deploy ← Manage deployments ← ✏️ ← Version: New version ← Deploy. (رمز: JS-' + how + (jsErr ? ' ' + jsErr : '') + ')')
+        : netError());
+    };
+    window[cb] = (r) => { window.removeEventListener('error', onJsErr); finish(resolve, r); };
+    el.onerror = () => notScript('E');
+    el.onload = () => setTimeout(() => { if (!done) notScript('L'); }, 0);
     const timer = setTimeout(() => finish(reject, new Error('انتهت مهلة الاتصال، أعد المحاولة')), 90000);
     el.src = S.url + (S.url.includes('?') ? '&' : '?') + qs + '&callback=' + cb;
     document.head.appendChild(el);
