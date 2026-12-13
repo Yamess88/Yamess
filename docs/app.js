@@ -375,7 +375,7 @@ function render() {
   const r = route();
   const M = model();
   let screen = r.parts[0] || 'home';
-  if (!M && screen !== 'settings') screen = 'welcome';
+  if (!M && screen !== 'settings' && screen !== 'diag') screen = 'welcome';
   const view = (SCREENS[screen] || SCREENS.home)(M, r);
   const tab = ['home', 'members', 'month', 'txns'].includes(screen) ? screen : null;
   $('#app').innerHTML = `
@@ -413,7 +413,18 @@ function txnRow(M, t) {
     <div class="sub">${esc(sub.join(' • '))}</div></div>${amt}</a>`;
 }
 
+let DIAG = null;
+
 const SCREENS = {
+  diag() {
+    return {
+      title: 'تشخيص الاتصال',
+      back: true,
+      body: `<div class="card"><p class="muted">صوّر هذه الشاشة كاملة بعد أن تنتهي كل الأسطر.</p>
+        <pre data-diag dir="ltr" style="white-space:pre-wrap;word-break:break-all;font-size:12px;margin:0"></pre></div>`,
+      after: () => runDiag(),
+    };
+  },
   welcome() {
     return {
       title: 'صندوق أهل ميلود',
@@ -658,6 +669,7 @@ const SCREENS = {
             ${S.warnings.length ? `<div class="err">ملاحظات على أسطر في الجدول (لم تدخل حتى تُصحَّح):</div>
               <ul class="muted">${S.warnings.slice(0, 15).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
             <button class="btn block" data-act="sync">مزامنة الآن</button>
+            <button type="button" class="btn block outline" data-act="diag">تشخيص الاتصال</button>
             <button class="btn block danger" data-act="unlink">فك الربط</button>`
           : `<p class="muted">الصق رابط Web App ورمز الربط (نفسهما المستعملان في تطبيق أندرويد).</p>
             <form data-form="link">
@@ -666,6 +678,7 @@ const SCREENS = {
               <label class="field" data-backup hidden><span>ملف النسخة الاحتياطية (يُرفع إلى الجدول الفارغ)</span><input name="backup" type="file" accept=".json,application/json"></label>
               <div class="err" data-err></div>
               <button class="btn block">اختبار الاتصال والربط</button>
+              <button type="button" class="btn block outline" data-act="diag">تشخيص الاتصال</button>
             </form>`}
         </div>
         ${s ? `<form class="card" data-form="settings">
@@ -716,6 +729,64 @@ function readBackup(text) {
   return { settings, members: root.members, transactions: root.transactions };
 }
 
+async function runDiag() {
+  const out = $('[data-diag]');
+  const d = DIAG || { url: S.url, key: S.key };
+  const line = (t) => { if (out) out.textContent += t + '\n'; };
+  const short = (x) => String(x).replace(/\s+/g, ' ').slice(0, 90);
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  const probe = async (name, fn) => {
+    const t0 = Date.now();
+    try {
+      const r = await withTimeout(fn(), 25000);
+      line('✓ ' + name + ' (' + (Date.now() - t0) + 'ms) ' + short(r || ''));
+    } catch (e) {
+      line('✗ ' + name + ' (' + (Date.now() - t0) + 'ms) ' + short((e && (e.name + ': ' + e.message)) || e));
+    }
+  };
+  const viaScript = (src, opts) => new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    if (opts && opts.noRef) el.referrerPolicy = 'no-referrer';
+    const cb = opts && opts.cb;
+    if (cb) window[cb] = (r) => { el.remove(); resolve('callback ' + JSON.stringify(r).slice(0, 50)); };
+    el.onerror = () => { el.remove(); reject(new Error('script error event')); };
+    el.onload = () => setTimeout(() => { el.remove(); resolve(cb ? 'loaded, NO callback' : 'loaded'); }, 50);
+    el.src = src;
+    document.head.appendChild(el);
+  });
+  const fetchInfo = async (u, init) => {
+    const r = await fetch(u, init);
+    let body = '';
+    try { body = await r.text(); } catch (e) { body = '(unreadable)'; }
+    return r.type + ' ' + r.status + ' ' + body.slice(0, 50);
+  };
+  const xhr = (u) => new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('GET', u);
+    x.onload = () => resolve(x.status + ' ' + String(x.responseText).slice(0, 50));
+    x.onerror = () => reject(new Error('xhr error, status ' + x.status));
+    x.send();
+  });
+  const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
+  const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
+  line('app v6 • ' + navigator.userAgent);
+  line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
+  line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
+  if (!d.url) { line('لا يوجد رابط'); return; }
+  await probe('1 fetch cors', () => fetchInfo(base));
+  await probe('2 fetch cors omit+noref', () => fetchInfo(base, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }));
+  await probe('3 xhr', () => xhr(base));
+  await probe('4 fetch no-cors', () => fetchInfo(base, { mode: 'no-cors' }));
+  await probe('5 fetch no-cors +callback', () => fetchInfo(base + '&callback=x', { mode: 'no-cors' }));
+  let c = cbName();
+  await probe('6 script jsonp', () => viaScript(base + '&callback=' + c, { cb: c }));
+  c = cbName();
+  await probe('7 script jsonp noref', () => viaScript(base + '&callback=' + c, { cb: c, noRef: true }));
+  await probe('8 control: gstatic script', () => viaScript('https://www.gstatic.com/charts/loader.js'));
+  await probe('9 control: github cors', () => fetchInfo('https://api.github.com/zen'));
+  line('— انتهى —');
+}
+
 function ask(text) {
   return window.confirm(text);
 }
@@ -732,6 +803,11 @@ async function shareText(text) {
 }
 
 const ACTIONS = {
+  diag() {
+    const f = document.querySelector('form[data-form="link"]');
+    DIAG = f ? { url: cleanUrl(f.url.value), key: cleanKey(f.key.value) } : { url: S.url, key: S.key };
+    go('#/diag');
+  },
   back() { history.length > 1 ? history.back() : go('#/home'); },
   go(el) { go(el.dataset.to); },
   sync() { sync(); },
