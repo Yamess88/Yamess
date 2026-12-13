@@ -40,7 +40,7 @@ const T_TXNS = 'العمليات';
 const T_SETTINGS = 'الإعدادات';
 const T_REPORT_PREFIX = 'تقرير ';
 
-const MEMBER_HEADERS = ['المعرف', 'الاسم', 'الهاتف', 'الاشتراك الشهري', 'نشط', 'تاريخ الانضمام', 'ملاحظات'];
+const MEMBER_HEADERS = ['المعرف', 'الاسم', 'الهاتف', 'الاشتراك الشهري', 'نشط', 'تاريخ الانضمام', 'ملاحظات', 'سجل الاشتراك'];
 const TXN_HEADERS = ['المعرف', 'التاريخ', 'النوع', 'العضو', 'عن شهر', 'المبلغ', 'البند / المصدر', 'ملاحظة'];
 const TYPES = { CONTRIBUTION: 'اشتراك', DONATION: 'تبرع', EXPENSE: 'مصروف', EXEMPTION: 'إعفاء' };
 const TYPE_ALIASES = {
@@ -239,6 +239,8 @@ function load_() {
 
   // members
   const mv = rows_(sheet_(T_MEMBERS, MEMBER_HEADERS), MEMBER_HEADERS.length);
+  let written = {};
+  try { written = JSON.parse(PropertiesService.getScriptProperties().getProperty('MEMBER_FEES') || '{}'); } catch (e) { written = {}; }
   let maxM = 0;
   mv.forEach(function (r) { const id = num_(r[0]); if (id > maxM) maxM = id; });
   const byName = {};
@@ -256,6 +258,18 @@ function load_() {
       id: id, name: name, phone: str_(r[2]), monthlyFee: num_(r[3]) || 0, active: !isNo_(r[4]),
       joinedEpochDay: joined === null ? today : joined, notes: str_(r[6]),
     };
+    m.fees = parseFees_(r[7], m.monthlyFee);
+    const nowP = periodOfDay_(today);
+    const nowFee = feeAt_(m, nowP);
+    if (nowFee !== m.monthlyFee) {
+      // which column did someone change by hand? compare with what the script wrote last
+      const was = written[id];
+      const typedFee = was ? was[1] === str_(r[7]) && was[0] !== m.monthlyFee
+        : !m.fees.some(function (x) { return x[1] === m.monthlyFee; });
+      if (typedFee) m.fees = setFeeFrom_(m.fees, nowP, m.monthlyFee); // a new fee, from this month
+      else m.monthlyFee = nowFee; // the history changed, or a new fee from it has started
+      db.dirty = true;
+    }
     byName[name] = m;
     db.members.push(m);
   });
@@ -314,7 +328,7 @@ function validTxns_(db) {
 function serialize_(db) {
   const s = db.settings;
   return {
-    settings: { fundName: s.fundName, currency: s.currency, defaultFee: s.defaultFee, startPeriod: s.startPeriod },
+    settings: { fundName: s.fundName, currency: s.currency, defaultFee: s.defaultFee, startPeriod: s.startPeriod, fyStart: s.fyStart },
     members: db.members,
     transactions: validTxns_(db),
   };
@@ -348,6 +362,17 @@ function applyOp_(db, op, idMap, done) {
         active: d.active !== false, joinedEpochDay: d.joinedEpochDay, notes: str_(d.notes),
       };
       const i = db.members.findIndex(function (x) { return x.id === id; });
+      const nowP = periodOfDay_(db.today);
+      if (Array.isArray(d.fees) && d.fees.length) {
+        m.fees = normFees_(d.fees);
+        // an app that sent the old history back with a new fee: the fee counts from this month
+        if (feeAt_(m, nowP) !== m.monthlyFee) m.fees = setFeeFrom_(m.fees, nowP, m.monthlyFee);
+      } else {
+        // an app that only knows one fee (Android): a new fee counts from this month
+        const old = i >= 0 ? db.members[i] : null;
+        m.fees = old ? setFeeFrom_(old.fees, nowP, m.monthlyFee) : [[0, m.monthlyFee]];
+      }
+      m.monthlyFee = feeAt_(m, nowP);
       if (i >= 0) db.members[i] = m; else db.members.push(m);
       if (id > db.maxM) db.maxM = id;
       result = id;
@@ -418,10 +443,16 @@ function save_(db) {
 
   const msh = sheet_(T_MEMBERS, MEMBER_HEADERS);
   const mrows = db.members.map(function (m) {
-    return [m.id, m.name, m.phone, m.monthlyFee, m.active ? 'نعم' : 'لا', dateOf_(m.joinedEpochDay, tz), m.notes];
+    return [m.id, m.name, m.phone, m.monthlyFee, m.active ? 'نعم' : 'لا', dateOf_(m.joinedEpochDay, tz), m.notes, feesText_(m.fees)];
   });
   writeTable_(msh, mrows, MEMBER_HEADERS.length, null);
-  if (mrows.length) msh.getRange(2, 6, mrows.length, 1).setNumberFormat('dd/mm/yyyy');
+  const written = {};
+  mrows.forEach(function (r) { written[r[0]] = [r[3], r[7]]; });
+  PropertiesService.getScriptProperties().setProperty('MEMBER_FEES', JSON.stringify(written));
+  if (mrows.length) {
+    msh.getRange(2, 6, mrows.length, 1).setNumberFormat('dd/mm/yyyy');
+    msh.getRange(2, 8, mrows.length, 1).setNumberFormat('@');
+  }
 
   const tsh = sheet_(T_TXNS, TXN_HEADERS);
   const trows = db.txnRows.map(function (x) {
@@ -527,11 +558,11 @@ function buildReport_(db) {
 
   function owed(m, from, to) {
     let sum = 0;
-    if (!m.active || !(m.monthlyFee > 0)) return 0;
+    if (!m.active) return 0;
     const start = Math.max(s.startPeriod, periodOfDay_(m.joinedEpochDay), from);
     for (let p = start; p <= to; p = nextPeriod_(p)) {
       if (exempt[m.id + ':' + p]) continue;
-      sum += Math.max(0, m.monthlyFee - (paid[m.id + ':' + p] || 0));
+      sum += Math.max(0, feeAt_(m, p) - (paid[m.id + ':' + p] || 0));
     }
     return sum;
   }
@@ -649,7 +680,9 @@ function syncManager_(db) {
   syncNames_(st);
   syncMembers_(st);
   syncFees_(st);
+  const sheets = st.grids.length;
   syncFacts_(st);
+  if (st.grids.length !== sheets) syncFees_(st); // a new year's sheet was added
 
   st.base.ids = {};
   db.members.forEach(function (m) { st.base.ids[m.id] = m.name; });
@@ -877,8 +910,12 @@ function syncNames_(st) {
       const i = k.lastIndexOf('|');
       if (k.slice(0, i) === old) { b.C[m.name + k.slice(i)] = b.C[k]; delete b.C[k]; }
     });
-    ['active', 'fee'].forEach(function (f) {
+    ['active'].forEach(function (f) {
       if (b[f][old] !== undefined) { b[f][m.name] = b[f][old]; delete b[f][old]; }
+    });
+    Object.keys(b.fees).forEach(function (k) {
+      const i = k.lastIndexOf('|');
+      if (k.slice(0, i) === old) { b.fees[m.name + k.slice(i)] = b.fees[k]; delete b.fees[k]; }
     });
     renamed = true;
   });
@@ -923,7 +960,7 @@ function syncMembers_(st) {
     st.base.active[m.name] = merged;
   });
   if (toAdd.length) {
-    toAdd.forEach(function (m) { addMemberRow_(st, latest_(st), m.name, m.monthlyFee); });
+    toAdd.forEach(function (m) { addMemberRow_(st, latest_(st), m.name, m); });
   }
 }
 
@@ -960,13 +997,13 @@ function newMemberFrom_(st, name, C) {
     fee = best ? Number(best) : db.settings.defaultFee;
   }
   return {
-    id: ++db.maxM, name: name, phone: '', monthlyFee: fee || 0, active: g.byName[name] !== undefined,
+    id: ++db.maxM, name: name, phone: '', monthlyFee: fee || 0, fees: [[0, fee || 0]], active: g.byName[name] !== undefined,
     joinedEpochDay: dayFromYmd_(Math.floor(joined / 100), joined % 100, 1), notes: '',
   };
 }
 
 /** Adds a member at the end of a year's list, with the formulas of the row above. */
-function addMemberRow_(st, g, name, fee) {
+function addMemberRow_(st, g, name, member) {
   const sh = g.sheet;
   if (g.lastRow < 0) {
     sh.getRange(g.hr + 2, g.nc + 1).setValue(name);
@@ -985,30 +1022,198 @@ function addMemberRow_(st, g, name, fee) {
     if (!formulas[c]) sh.getRange(row, c + 1).setValue('');
   });
   sh.getRange(row, g.nc + 1).setValue(name);
-  if (g.feeCol >= 0 && formulas[g.feeCol] && fee > 0 && feeOf_(formulas[g.feeCol]) !== null) {
-    sh.getRange(row, g.feeCol + 1).setFormula(withFee_(formulas[g.feeCol], fee));
+  if (member && g.feeCol >= 0 && formulas[g.feeCol] && feeOf_(formulas[g.feeCol]) !== null) {
+    const sig = appFeeSig_(member, g);
+    const f = sig[0][1] > 0 ? formulaWithSig_(formulas[g.feeCol], sig) : null;
+    if (f) sh.getRange(row, g.feeCol + 1).setFormula(f);
   }
   return reparse_(st, g);
 }
 
-/** The monthly fee lives in the arrears formula of this year's sheet ("500*SUMPRODUCT…"). */
+/**
+ * The monthly fee lives in each year's arrears formula ("500*SUMPRODUCT…"). A fee that
+ * changes during a year is written as one term per fee, each limited to its months.
+ * Each year of each member is merged on its own: "500" or "500|202701:300".
+ */
 function syncFees_(st) {
-  const g = latest_(st);
-  const f = feeFormulas_(g);
+  const nowP = periodOfDay_(st.db.today);
+  delete st.base.fee; // older scripts kept one fee per member
   st.db.members.forEach(function (m) {
-    const r = g.byName[m.name];
-    if (r === undefined) return;
-    const mf = feeOf_(f[m.name]);
-    if (mf === null) return;
-    const res = three_(mf, m.monthlyFee, st.base.fee[m.name]);
-    if (res.toM && m.monthlyFee > 0) {
-      g.sheet.getRange(r + 1, g.feeCol + 1).setFormula(withFee_(f[m.name], m.monthlyFee));
-    } else if (res.toA) {
-      m.monthlyFee = mf;
-      st.changed = true;
-    }
-    st.base.fee[m.name] = res.toM && !(m.monthlyFee > 0) ? mf : res.v;
+    st.grids.forEach(function (g) {
+      const r = g.byName[m.name];
+      if (r === undefined || g.feeCol < 0) return;
+      const f = feeFormulas_(g)[m.name];
+      const mSig = formulaFeeSig_(f, g);
+      if (!mSig) return;
+      const ms = sigText_(mSig), as = sigText_(appFeeSig_(m, g));
+      const k = m.name + '|' + g.y0;
+      const b = st.base.fees[k];
+      let v = ms;
+      if (b === undefined && st.newSheets && st.newSheets[g.title]) {
+        // a year's sheet made just now from last year's: the app's fees for this year
+        const nf = ms === as ? null : formulaWithSig_(f, appFeeSig_(m, g));
+        if (nf && appFeeSig_(m, g)[0][1] > 0) {
+          g.sheet.getRange(r + 1, g.feeCol + 1).setFormula(nf);
+          g.feeF[m.name] = nf;
+          v = as;
+        }
+      } else if (b === undefined) {
+        // first time: the manager's file is the reference
+        if (ms !== as) { applyFeeSig_(m, g, mSig); st.changed = true; }
+      } else {
+        const res = three_(ms, as, b);
+        if (res.conflict) st.db.warnings.push('تعارض في اشتراك «' + m.name + '» لسنة ' + g.title + ': اعتُمد ملف المسيّر');
+        if (res.toM) {
+          const nf = formulaWithSig_(f, appFeeSig_(m, g));
+          if (nf && appFeeSig_(m, g)[0][1] > 0) {
+            g.sheet.getRange(r + 1, g.feeCol + 1).setFormula(nf);
+            g.feeF[m.name] = nf;
+            v = as;
+          } else {
+            applyFeeSig_(m, g, mSig);
+            st.changed = true;
+          }
+        } else if (res.toA) {
+          applyFeeSig_(m, g, mSig);
+          st.changed = true;
+        }
+      }
+      st.base.fees[k] = v;
+    });
+    const cur = feeAt_(m, nowP);
+    if (cur !== m.monthlyFee) { m.monthlyFee = cur; st.changed = true; }
   });
+}
+
+/** The fees of one year in the app: [[firstMonth, fee], [p, fee], …]. */
+function appFeeSig_(m, g) {
+  const months = g.months.slice().sort(function (a, b) { return a - b; });
+  const sig = [];
+  months.forEach(function (p) {
+    const f = feeAt_(m, p);
+    if (!sig.length) sig.push([months[0], f]);
+    else if (sig[sig.length - 1][1] !== f) sig.push([p, f]);
+  });
+  return sig;
+}
+
+/** The fees of one year in the manager's formula, or null if the formula has none. */
+function formulaFeeSig_(f, g) {
+  const terms = feeTerms_(f);
+  if (!terms) return null;
+  const first = g.months.slice().sort(function (a, b) { return a - b; })[0];
+  const sig = terms.map(function (t) {
+    const m = t.inner.match(/>=\s*DATE\((\d{4})[;,]\s*(\d{1,2})[;,]\s*1\)/);
+    return [m ? Number(m[1]) * 100 + Number(m[2]) : first, t.fee];
+  }).sort(function (a, b) { return a[0] - b[0]; });
+  sig[0][0] = first;
+  return sig;
+}
+
+function sigText_(sig) {
+  return sig.map(function (x, i) { return i ? x[0] + ':' + x[1] : String(x[1]); }).join('|');
+}
+
+/** Finds the "N*SUMPRODUCT(…)" terms of a formula: [{fee, inner, start, end}]. */
+function feeTerms_(f) {
+  f = String(f || '');
+  const re = /(\d+)\s*\*\s*SUMPRODUCT\(/gi;
+  const out = [];
+  let m;
+  while ((m = re.exec(f))) {
+    let depth = 1, i = re.lastIndex;
+    for (; i < f.length && depth; i++) {
+      if (f[i] === '(') depth++;
+      else if (f[i] === ')') depth--;
+    }
+    if (depth) return null;
+    out.push({ fee: Number(m[1]), inner: f.slice(re.lastIndex, i - 1), start: m.index, end: i });
+    re.lastIndex = i;
+  }
+  return out.length ? out : null;
+}
+
+/** The same formula, with one "fee*SUMPRODUCT" term per fee of `sig`. Null if it cannot. */
+function formulaWithSig_(f, sig) {
+  const terms = feeTerms_(f);
+  if (!terms) return null;
+  const MONTH = /DATE\(\d{4}[;,]\s*\d+\s*-\s*COLUMN\([^)]*\)[;,]\s*1\)/;
+  const OURS = /\*\((DATE\(\d{4}[;,]\s*\d+\s*-\s*COLUMN\([^)]*\)[;,]\s*1\))(>=|<)DATE\(\d{4}[;,]\s*\d{1,2}[;,]\s*1\)\)/g;
+  const base = terms[0].inner.replace(OURS, '');
+  const prefix = String(f).slice(0, terms[0].start);
+  const tail = String(f).slice(terms[terms.length - 1].end);
+  if (sig.length === 1) return prefix + sig[0][1] + '*SUMPRODUCT(' + base + ')' + tail;
+  const d = base.match(MONTH);
+  if (!d) return null;
+  const sep = d[0].indexOf(';') >= 0 ? ';' : ',';
+  const date = function (p) { return 'DATE(' + Math.floor(p / 100) + sep + (p % 100) + sep + '1)'; };
+  const parts = sig.map(function (x, i) {
+    let cond = '';
+    if (i > 0) cond += '*(' + d[0] + '>=' + date(x[0]) + ')';
+    if (i < sig.length - 1) cond += '*(' + d[0] + '<' + date(sig[i + 1][0]) + ')';
+    return x[1] + '*SUMPRODUCT(' + base + cond + ')';
+  });
+  return prefix + parts.join('+') + tail;
+}
+
+/** Puts one year's fees (from the manager's file) into the member's fee history. */
+function applyFeeSig_(m, g, sig) {
+  const months = g.months.slice().sort(function (a, b) { return a - b; });
+  const first = months[0], after = nextPeriod_(months[months.length - 1]);
+  const keepAfter = feeAt_(m, after);
+  let fees = (m.fees && m.fees.length ? m.fees : [[0, m.monthlyFee]])
+    .filter(function (x) { return x[0] < first || x[0] >= after; });
+  sig.forEach(function (x) { fees.push([x[0], x[1]]); });
+  if (!fees.some(function (x) { return x[0] === after; })) fees.push([after, keepAfter]);
+  m.fees = normFees_(fees);
+}
+
+/* ------------------------------------------------------------- fee history */
+
+/** "500; 2027-01=300" → [[0, 500], [202701, 300]] */
+function parseFees_(v, fallback) {
+  const out = [];
+  String(v || '').split(/[;؛,،\n]/).forEach(function (part) {
+    const s = norm_(part);
+    if (!s) return;
+    const m = s.match(/^(\d{4})-(\d{1,2})\s*=\s*(\d+)$/);
+    if (m) out.push([Number(m[1]) * 100 + Number(m[2]), Number(m[3])]);
+    else if (/^\d+$/.test(s)) out.push([0, Number(s)]);
+  });
+  if (!out.length || out.every(function (x) { return x[0] > 0; })) out.push([0, fallback || 0]);
+  return normFees_(out);
+}
+
+function feesText_(fees) {
+  return (fees || []).map(function (x) { return x[0] ? periodText_(x[0]) + '=' + x[1] : String(x[1]); }).join('; ');
+}
+
+/** Sorted by month, one entry per month, no entry that repeats the fee before it. */
+function normFees_(fees) {
+  const by = {};
+  fees.forEach(function (x) {
+    const p = Number(x[0]) || 0, f = Math.max(0, Math.round(Number(x[1]) || 0));
+    by[p] = f;
+  });
+  const keys = Object.keys(by).map(Number).sort(function (a, b) { return a - b; });
+  const out = [];
+  keys.forEach(function (p) {
+    if (!out.length) out.push([0, by[p]]);
+    else if (out[out.length - 1][1] !== by[p]) out.push([p, by[p]]);
+  });
+  return out.length ? out : [[0, 0]];
+}
+
+function feeAt_(m, p) {
+  const fees = m.fees && m.fees.length ? m.fees : [[0, m.monthlyFee || 0]];
+  let f = fees[0][1];
+  fees.forEach(function (x) { if (x[0] <= p) f = x[1]; });
+  return f;
+}
+
+function setFeeFrom_(fees, from, fee) {
+  const base = fees && fees.length ? fees : [[0, fee]];
+  return normFees_(base.filter(function (x) { return x[0] < from; }).concat([[from, fee]]));
 }
 
 /* ---------------------------------------------------------------- the facts sync */
@@ -1136,7 +1341,7 @@ function writeCells_(st, writes, FMC, byName) {
     let g = gridForPeriod_(st, w.p);
     if (g && g.byName[w.name] === undefined) {
       const m = byName[w.name];
-      addMemberRow_(st, g, w.name, m ? m.monthlyFee : 0);
+      addMemberRow_(st, g, w.name, m);
     }
   });
   writes.forEach(function (w) {
@@ -1245,6 +1450,8 @@ function addYearSheet_(st) {
   const long = /^\d{4}/.test(norm_(src.title));
   const title = long ? y0 + '-' + (y0 + 1) : pad_(y0 % 100) + '-' + pad_((y0 + 1) % 100);
   if (!st.book.getSheetByName(title)) {
+    st.newSheets = st.newSheets || {};
+    st.newSheets[title] = true;
     const sh = src.sheet.copyTo(st.book);
     sh.setName(title);
     const range = sh.getDataRange();
@@ -1263,7 +1470,16 @@ function addYearSheet_(st) {
           }
           continue;
         }
-        let f2 = f.replace(new RegExp('DATE\\(' + src.y0 + '([;,])', 'g'), 'DATE(' + y0 + '$1');
+        let f2 = f;
+        if (c === src.feeCol) {
+          // a fee that changed during the year: the new year starts with the last one
+          const terms = feeTerms_(f2);
+          if (terms && terms.length > 1) {
+            const sig = formulaFeeSig_(f2, src);
+            f2 = formulaWithSig_(f2, [[0, sig[sig.length - 1][1]]]) || f2;
+          }
+        }
+        f2 = f2.replace(new RegExp('DATE\\(' + src.y0 + '([;,])', 'g'), 'DATE(' + y0 + '$1');
         if (prev) {
           // what pointed at the year before now points at the year just ended
           f2 = f2.split("'" + prev.title + "'!").join("'" + src.title + "'!");
@@ -1302,7 +1518,7 @@ function loadBase_() {
   }
   let b = {};
   try { b = raw ? JSON.parse(raw) : {}; } catch (e) { b = {}; }
-  ['C', 'X', 'D', 'active', 'fee', 'ids'].forEach(function (k) { b[k] = b[k] || {}; });
+  ['C', 'X', 'D', 'active', 'fees', 'ids'].forEach(function (k) { b[k] = b[k] || {}; });
   Object.defineProperty(b, 'loaded', { value: raw, enumerable: false });
   return b;
 }
