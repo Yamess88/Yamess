@@ -300,6 +300,47 @@ function write(op) {
   S.outbox.push(op);
   save();
   scheduleSync();
+  return op;
+}
+
+/* new entries wait a few seconds before they are sent, so «تراجع» can take them back */
+let holdUntil = 0;
+const HOLD_MS = 8000;
+function hold() { holdUntil = Date.now() + HOLD_MS; }
+
+/** Takes back entries that were just made. False if they have already left this device. */
+function undo(ops) {
+  if (!ops.every((o) => S.outbox.includes(o))) return false;
+  S.outbox = S.outbox.filter((o) => !ops.includes(o));
+  const d = S.data;
+  ops.forEach((o) => {
+    if (o.op === 'txn') d.transactions = d.transactions.filter((t) => t.id !== o.data.id);
+    else if (o.op === 'member') d.members = d.members.filter((m) => m.id !== o.data.id);
+  });
+  holdUntil = 0;
+  save();
+  return true;
+}
+
+let toastTimer = null;
+function toast(msg, actions, ms) {
+  let el = document.getElementById('toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  actions = actions || [];
+  el.innerHTML = `<span class="grow">${esc(msg)}</span>${actions.map((a, i) => `<button type="button" data-i="${i}">${esc(a.label)}</button>`).join('')}`;
+  el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { const a = actions[b.dataset.i]; if (!a.keep) hideToast(); a.run(); }));
+  el.className = 'show';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, ms || 4000);
+}
+function hideToast() { const el = document.getElementById('toast'); if (el) el.className = ''; }
+
+/** Offers «تراجع» for entries just saved, and holds them back from the sheet meanwhile. */
+function savedToast(msg, ops, more, whereAfterUndo) {
+  const actions = (more || []).concat([{ label: 'تراجع', run: () => {
+    if (undo(ops)) { if (whereAfterUndo) go(whereAfterUndo); render(); toast('تم التراجع'); } else toast('أُرسلت إلى الجدول؛ احذفها من سجل العمليات');
+  } }]);
+  toast(msg, actions, HOLD_MS);
 }
 
 /* --------------------------------------------------------------- sync */
@@ -309,7 +350,7 @@ let syncTimer = null;
 
 function scheduleSync() {
   clearTimeout(syncTimer);
-  syncTimer = setTimeout(sync, 1500);
+  syncTimer = setTimeout(sync, Math.max(1500, holdUntil - Date.now() + 300));
 }
 
 function remap(op, idMap) {
@@ -461,7 +502,7 @@ async function sync() {
   const idMap = {};
   try {
     // 1) send the queued changes, a few per request
-    while (S.outbox.length) {
+    while (S.outbox.length && Date.now() >= holdUntil) {
       const batch = [];
       for (const op of S.outbox) {
         if (payloadSize({ key: S.key, ops: batch.concat(op), noData: true }) > LINK_LIMIT) break;
@@ -600,9 +641,51 @@ const ICON = {
   trash: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
   phone: svg('<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>'),
   check: svg('<path d="m5 12 5 5 9-10"/>'),
+  chat: svg('<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19z"/><path d="M9 10h6M9 13h4"/>'),
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/>'),
   next: svg('<path d="m9 6 6 6-6 6"/>'),
   prev: svg('<path d="m15 6-6 6 6 6"/>'),
 };
+
+/** The 12 months of a fiscal year for one member: paid, partial, due, exempt, ahead. */
+function yearGrid(M, m, y) {
+  const i = M.years.indexOf(y);
+  const prev = i > 0 ? M.years[i - 1] : null;
+  const next = i < M.years.length - 1 ? M.years[i + 1] : null;
+  const cur = curPeriod();
+  const cells = M.fyMonths(y).map((p) => {
+    const fee = feeAt(m, p);
+    const paid = M.paidFor(m.id, p);
+    let cls, note;
+    if (M.isExempt(m.id, p)) { cls = 'ex'; note = 'معفى'; }
+    else if (p < M.start(m) || !m.active && !paid) { cls = 'na'; note = '—'; }
+    else if (fee > 0 && paid >= fee) { cls = 'ok'; note = '✓'; }
+    else if (paid > 0) { cls = 'part'; note = money(paid).split(' ')[0]; }
+    else if (p > cur) { cls = 'fut'; note = ''; }
+    else if (fee > 0) { cls = 'due'; note = '✗'; }
+    else { cls = 'na'; note = '—'; }
+    const tag = m.active && (cls === 'due' || cls === 'part' || cls === 'fut') ? 'a' : 'div';
+    return `<${tag} class="mcell ${cls}${p === cur ? ' now' : ''}"${tag === 'a' ? ` href="#/pay?member=${m.id}&from=${p}"` : ''}>
+      <span>${esc(MONTHS[(p % 100) - 1])}</span><b>${esc(note)}</b></${tag}>`;
+  }).join('');
+  return `<div class="card">
+    <div class="period">
+      ${prev !== null ? `<a class="iconbtn" href="#/member/${m.id}?y=${prev}" aria-label="السنة السابقة">${ICON.next}</a>` : '<span class="iconbtn"></span>'}
+      <div class="center"><b>السنة المالية ${esc(M.fyLabel(y))}</b><div class="muted">متأخرات السنة: ${esc(money(M.yearArrears(m, y)))}</div></div>
+      ${next !== null ? `<a class="iconbtn" href="#/member/${m.id}?y=${next}" aria-label="السنة التالية">${ICON.prev}</a>` : '<span class="iconbtn"></span>'}
+    </div>
+    <div class="mgrid">${cells}</div>
+    <div class="legend"><span class="ok">مدفوع</span><span class="part">جزئي</span><span class="due">غير مدفوع</span><span class="ex">معفى</span></div>
+  </div>`;
+}
+
+/** Expense items typed before, most used first, then the defaults. */
+function usedCats(M) {
+  const n = {};
+  M.txns.forEach((t) => { if (t.type === 'EXPENSE' && t.category) n[t.category] = (n[t.category] || 0) + 1; });
+  const seen = Object.keys(n).sort((a, b) => n[b] - n[a]).slice(0, 40);
+  return seen.concat(EXPENSE_CATS.filter((c) => !n[c]));
+}
 
 function yearParam(M, r) {
   const y = Number(r.q.get('y'));
@@ -706,6 +789,7 @@ const SCREENS = {
         ${mo.unpaid.length ? `<h2>لم يدفعوا هذا الشهر <span class="count">${mo.unpaid.length}</span></h2><div class="list">
           ${mo.unpaid.slice(0, 8).map((x) => `<div class="item">${avatar(x.m.name)}<div class="grow"><div class="title">${esc(x.m.name)}</div>
             <div class="sub">عليه ${esc(money(M.stats(x.m).arrears + x.due - x.paid))}</div></div>
+            <button class="iconbtn soft" data-act="remind" data-id="${x.m.id}" aria-label="تذكير">${ICON.chat}</button>
             <a class="btn small light" href="#/pay?member=${x.m.id}">تسجيل</a></div>`).join('')}
           ${mo.unpaid.length > 8 ? `<a class="item more" href="#/month">عرض الكل (${mo.unpaid.length}) ←</a>` : ''}
         </div>` : ''}` : ''}
@@ -773,7 +857,7 @@ const SCREENS = {
         <form class="card" data-form="pay" data-id="${m.id}">
           <label class="field"><span>المبلغ المدفوع (${esc(M.st.currency)}) *</span>
             <input name="amount" inputmode="numeric" value="${owedToNow > 0 ? owedToNow : feeAt(m, from) || ''}" autocomplete="off"></label>
-          <div class="quick">${[1, 2, 3, 6, 12].map((n) => `<button type="button" class="chip" data-months="${n}">${n === 1 ? 'شهر' : n + ' أشهر'}</button>`).join('')}</div>
+          <div class="quick">${owedToNow > 0 ? `<button type="button" class="chip" data-all="${owedToNow}">كل المستحق</button>` : ''}${[1, 2, 3, 6, 12].map((n) => `<button type="button" class="chip" data-months="${n}">${n === 1 ? 'شهر' : n + ' أشهر'}</button>`).join('')}</div>
           <label class="field"><span>يُحسب ابتداءً من شهر</span><input type="month" name="from" value="${pToIso(from)}"></label>
           <label class="field"><span>تاريخ الدفع</span><input type="date" name="date" value="${dayToIso(todayDay())}"></label>
           <label class="field"><span>ملاحظة</span><input name="note"></label>
@@ -797,6 +881,8 @@ const SCREENS = {
             }).join('')}`;
         };
         form.addEventListener('input', show);
+        const all = form.querySelector('[data-all]');
+        if (all) all.addEventListener('click', () => { form.amount.value = all.dataset.all; show(); });
         form.querySelectorAll('[data-months]').forEach((b) => b.addEventListener('click', () => {
           const n = Number(b.dataset.months);
           let sum = 0;
@@ -861,11 +947,11 @@ const SCREENS = {
     if (!m) return { title: 'العضو', back: true, body: '<div class="card">هذا العضو غير موجود</div>' };
     const st = M.stats(m);
     const fees = (m.fees && m.fees.length ? m.fees : [[0, m.monthlyFee]]);
+    const gy = M.years.includes(Number(r.q.get('y'))) ? Number(r.q.get('y')) : M.fyNow;
     return {
       title: m.name,
       back: true,
-      actions: `${st.unpaid.length ? `<button class="iconbtn" data-act="remind" aria-label="تذكير">${ICON.share}</button>` : ''}
-        <a class="iconbtn" href="#/member-edit?id=${m.id}" aria-label="تعديل">${ICON.edit}</a>
+      actions: `<a class="iconbtn" href="#/member-edit?id=${m.id}" aria-label="تعديل">${ICON.edit}</a>
         <button class="iconbtn" data-act="delete-member" data-id="${m.id}" aria-label="حذف">${ICON.trash}</button>`,
       fab: m.active ? `<a class="fab" href="#/pay?member=${m.id}">${ICON.plus} تسجيل دفعة</a>` : '',
       body: `<div class="card profile">
@@ -873,9 +959,14 @@ const SCREENS = {
           <div class="grow">
             <div class="title">${esc(m.name)} ${m.active ? '' : '<span class="badge muted">موقوف</span>'}</div>
             <div class="muted">منتسب منذ ${esc(fmtP(periodOfDay(m.joinedEpochDay)))}</div>
-            ${m.phone ? `<a class="income" href="tel:${esc(m.phone)}">${ICON.phone} ${esc(m.phone)}</a>` : ''}
+            ${m.phone ? `<a class="income" href="tel:${esc(m.phone)}">${ICON.phone} ${esc(m.phone)}</a>` : '<a class="muted" href="#/member-edit?id=' + m.id + '">＋ أضف رقم الهاتف</a>'}
           </div>
         </div>
+        ${m.active && (st.unpaid.length || m.phone) ? `<div class="actions-row">
+          ${st.unpaid.length ? `<button class="btn light" data-act="remind" data-id="${m.id}">${ICON.chat} تذكير${waPhone(m.phone) ? ' واتساب' : ''}</button>` : ''}
+          ${m.phone ? `<a class="btn light" href="tel:${esc(m.phone)}">${ICON.phone} اتصال</a>` : ''}
+        </div>` : ''}
+        ${yearGrid(M, m, gy)}
         <div class="stats">
           ${statCard('الاشتراك الشهري', feeAt(m, curPeriod()), '', ICON.coins)}
           ${statCard('المتأخرات', st.arrears, st.arrears ? 'expense' : 'income', ICON.clock)}
@@ -888,13 +979,6 @@ const SCREENS = {
           ${st.unpaid.map((p) => `<a class="chip" href="#/pay?member=${m.id}&from=${p}">${esc(fmtP(p))}</a>`).join('')}</div>` : ''}
         <h2>سجل الدفعات <span class="count">${st.payments.length}</span></h2>
         <div class="list">${st.payments.map((t) => txnRow(M, t)).join('') || '<div class="item muted">لا توجد دفعات</div>'}</div>`,
-      after() {
-        const remind = $('[data-act="remind"]');
-        if (remind) {
-          remind.dataset.text = 'السلام عليكم ' + m.name + '\nتذكير ودي من ' + M.st.fundName + ':\n' +
-            'الاشتراكات غير المسددة: ' + st.unpaid.map(fmtP).join('، ') + '\nالمجموع: ' + money(st.arrears) + '\nجزاكم الله خيرا';
-        }
-      },
     };
   },
 
@@ -946,6 +1030,7 @@ const SCREENS = {
     const pct = mo.expected ? Math.min(100, Math.round((mo.collected * 100) / mo.expected)) : 0;
     return {
       title: 'الاشتراكات الشهرية',
+      actions: `<button class="iconbtn" data-act="share-month" data-p="${p}" aria-label="مشاركة القائمة">${ICON.share}</button>`,
       fab: `<a class="fab" href="#/pay">${ICON.plus} تسجيل دفعة</a>`,
       body: `<div class="card">
           <div class="period"><a class="iconbtn" href="#/month?p=${prevP(p)}" aria-label="الشهر السابق">${ICON.next}</a>
@@ -958,21 +1043,33 @@ const SCREENS = {
         <div class="list">${mo.rows.map((row) => `<div class="item">${avatar(row.m.name)}
           <a class="grow" href="#/member/${row.m.id}"><div class="title">${esc(row.m.name)}</div>
             <div class="sub">${row.exempt ? 'معفى (قبل الانتساب)' : row.due > 0 ? 'مدفوع ' + esc(money(row.paid)) + ' من ' + esc(money(row.due)) : 'مدفوع ' + esc(money(row.paid))}</div></a>
-          ${row.isPaid ? `<span class="tick">${ICON.check}</span>` : `<a class="btn small" href="#/pay?member=${row.m.id}&from=${p}">تسجيل</a>`}
+          ${row.isPaid ? `<span class="tick">${ICON.check}</span>` : `<button class="iconbtn soft" data-act="remind" data-id="${row.m.id}" aria-label="تذكير">${ICON.chat}</button><a class="btn small" href="#/pay?member=${row.m.id}&from=${p}">تسجيل</a>`}
         </div>`).join('') || '<div class="item muted">لا يوجد أعضاء مطالَبون باشتراك في هذا الشهر</div>'}</div>`,
     };
   },
 
   txns(M, r) {
     const f = r.q.get('f') || '';
-    const list = M.txns.filter((t) => !f || t.type === f);
+    const q = r.q.get('q') || '';
+    const hay = (t) => [M.names.get(t.memberId) || '', t.category || '', t.note || '', String(t.amount), t.period ? fmtP(t.period) : ''].join(' ');
+    const list = M.txns.filter((t) => (!f || t.type === f) && (!q || hay(t).includes(q)));
     const total = list.reduce((a, t) => a + (t.type === 'EXPENSE' ? -t.amount : t.amount), 0);
     return {
+      after() {
+        const input = $('[data-search]');
+        input.addEventListener('change', () => {
+          const qs = new URLSearchParams();
+          if (f) qs.set('f', f);
+          if (input.value.trim()) qs.set('q', input.value.trim());
+          go('#/txns' + (qs.toString() ? '?' + qs : ''));
+        });
+      },
       title: 'العمليات',
       fab: `<a class="fab" href="#/txn${f ? '?type=' + f : ''}">＋ عملية</a>`,
       body: `<div class="chips"><a class="chip ${!f ? 'on' : ''}" href="#/txns">الكل</a>
-          ${Object.keys(TYPES).map((k) => `<a class="chip ${f === k ? 'on' : ''}" href="#/txns?f=${k}">${TYPES[k]}</a>`).join('')}</div>
-        <div class="muted" style="margin:0 4px 8px"><b>${list.length} عملية • المجموع: ${esc(money(Math.abs(total)))}</b></div>
+          ${Object.keys(TYPES).map((k) => `<a class="chip ${f === k ? 'on' : ''}" href="#/txns?f=${k}${q ? '&q=' + encodeURIComponent(q) : ''}">${TYPES[k]}</a>`).join('')}</div>
+        <input class="search" type="search" enterkeyhint="search" placeholder="بحث: اسم، بند، مبلغ، شهر…" value="${esc(q)}" data-search>
+        <div class="muted" style="margin:10px 4px 8px"><b>${list.length} عملية • المجموع: ${esc(money(Math.abs(total)))}</b></div>
         <div class="list">${list.slice(0, 300).map((t) => txnRow(M, t)).join('') || '<div class="item muted">لا توجد عمليات</div>'}</div>
         ${list.length > 300 ? '<div class="muted">يظهر آخر 300 عملية فقط؛ الكل موجود في جدول «العمليات».</div>' : ''}`,
     };
@@ -1014,7 +1111,7 @@ const SCREENS = {
         <label class="field"><span>التاريخ</span><input type="date" name="date" value="${dayToIso(t ? t.epochDay : todayDay())}"></label>
         <label class="field" data-show="category"><span data-cat-label>البند</span>
           <input name="category" list="cats" value="${esc(t ? t.category : '')}">
-          <datalist id="cats">${EXPENSE_CATS.map((c) => `<option value="${c}">`).join('')}</datalist></label>
+          <datalist id="cats">${usedCats(M).map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
         <label class="field"><span>ملاحظة</span><input name="note" value="${esc(t ? t.note : '')}"></label>
         <div class="err" data-err></div>
         <button class="btn block">حفظ</button>
@@ -1148,7 +1245,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v11 • ' + navigator.userAgent);
+  line('app v12 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -1195,6 +1292,58 @@ function ask(text) {
   return window.confirm(text);
 }
 
+/** A WhatsApp number from what was typed: 8 local digits get Mauritania's 222. '' if none. */
+function waPhone(phone) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.length === 8) d = '222' + d;
+  return d.length >= 10 ? d : '';
+}
+
+/** Opens WhatsApp on the member's number, or the share sheet when there is none. */
+function sendTo(phone, text) {
+  const ph = waPhone(phone);
+  if (!ph) return shareText(text);
+  const url = 'https://wa.me/' + ph + '?text=' + encodeURIComponent(text);
+  const w = window.open(url, '_blank');
+  if (!w) location.href = url;
+}
+
+function monthsText(list) {
+  if (list.length <= 6) return list.map(fmtP).join('، ');
+  return 'من ' + fmtP(list[0]) + ' إلى ' + fmtP(list[list.length - 1]) + ' (' + list.length + ' شهراً)';
+}
+
+function remindText(M, m) {
+  const st = M.stats(m);
+  return 'السلام عليكم ' + m.name + '\nتذكير ودي من ' + M.st.fundName + ':\n' +
+    'الاشتراكات غير المسددة: ' + monthsText(st.unpaid) + '\nالمجموع: ' + money(st.arrears) + '\nجزاكم الله خيرا';
+}
+
+function receiptText(M, m, amount, parts, epochDay) {
+  const st = M.stats(m);
+  return [
+    '🧾 وصل استلام — ' + M.st.fundName,
+    'الاسم: ' + m.name,
+    'المبلغ: ' + money(amount),
+    'عن: ' + parts.map((x) => fmtP(x.p) + (x.full ? '' : ' (جزئي ' + money(x.amount) + ')')).join('، '),
+    'التاريخ: ' + fmtDate(epochDay),
+    st.arrears ? 'المتبقي عليه: ' + money(st.arrears) : 'لا متأخرات عليه ✓',
+    'جزاكم الله خيرا',
+  ].join('\n');
+}
+
+function unpaidListText(M, p) {
+  const mo = M.month(p);
+  const lines = ['📋 اشتراكات ' + fmtP(p) + ' — ' + M.st.fundName,
+    'دفع ' + mo.paidCount + ' من ' + mo.rows.length + ' • المحصّل ' + money(mo.collected) + ' من ' + money(mo.expected)];
+  if (mo.unpaid.length) {
+    lines.push('', 'لم يكملوا الدفع بعد:');
+    mo.unpaid.forEach((x, i) => lines.push((i + 1) + '. ' + x.m.name + ' — ' + money(x.due - x.paid)));
+  } else lines.push('', 'الجميع دفع ✓ جزاكم الله خيرا');
+  return lines.join('\n');
+}
+
 async function shareText(text) {
   if (navigator.share) {
     try { await navigator.share({ text }); } catch (e) { /* cancelled */ }
@@ -1216,7 +1365,12 @@ const ACTIONS = {
   go(el) { go(el.dataset.to); },
   sync() { sync(); },
   share() { shareText(report(model())); },
-  remind(el) { shareText(el.dataset.text); },
+  remind(el) {
+    const M = model();
+    const m = M.member(Number(el.dataset.id));
+    if (m) sendTo(m.phone, remindText(M, m));
+  },
+  'share-month'(el) { shareText(unpaidListText(model(), Number(el.dataset.p))); },
   'delete-txn'(el) {
     const id = Number(el.dataset.id);
     if (!ask('حذف هذه العملية نهائياً؟')) return;
@@ -1331,21 +1485,25 @@ const FORMS = {
       });
       write({ op: 'member', data });
       ACTIONS.back();
+      toast('حُفظت بيانات ' + name + ' ✓');
       return;
     }
     if (!(fee > 0)) return err('أدخل مبلغ الاشتراك الشهري');
     const joined = isoToP(form.joined.value) || curPeriod();
     const mid = tempId();
-    write({ op: 'member', data: {
+    hold();
+    const ops = [];
+    ops.push(write({ op: 'member', data: {
       id: mid, name, phone: form.phone.value.trim(), monthlyFee: fee, fees: [[0, fee]], active: true,
       joinedEpochDay: Math.round(Date.UTC(Math.floor(joined / 100), (joined % 100) - 1, 1) / DAY), notes: form.notes.value.trim(),
-    } });
+    } }));
     if (form.exempt && form.exempt.checked) {
       M.fyMonths(M.fyOf(joined)).filter((p) => p < joined).forEach((p) => {
-        write({ op: 'txn', data: { id: tempId(), type: 'EXEMPTION', amount: 0, epochDay: todayDay(), memberId: mid, period: p, category: '', note: 'قبل الانتساب' } });
+        ops.push(write({ op: 'txn', data: { id: tempId(), type: 'EXEMPTION', amount: 0, epochDay: todayDay(), memberId: mid, period: p, category: '', note: 'قبل الانتساب' } }));
       });
     }
     go('#/member/' + mid);
+    savedToast('أُضيف ' + name + ' ✓', ops, [], '#/members');
   },
   pay(form, err) {
     const M = model();
@@ -1357,12 +1515,17 @@ const FORMS = {
     if (!(amount > 0)) return err('أدخل مبلغاً صحيحاً');
     if (!from) return err('اختر الشهر');
     if (epochDay === null) return err('اختر التاريخ');
-    const parts = M.spread(m, amount, from);
+    const parts = M.spread(m, amount, from).map(([p, x]) => ({ p, amount: x, full: x + M.paidFor(m.id, p) >= feeAt(m, p) }));
     const note = form.note.value.trim();
-    parts.forEach(([p, x]) => write({ op: 'txn', data: {
-      id: tempId(), type: 'CONTRIBUTION', amount: x, epochDay, memberId: m.id, period: p, category: '', note,
+    hold();
+    const ops = parts.map((x) => write({ op: 'txn', data: {
+      id: tempId(), type: 'CONTRIBUTION', amount: x.amount, epochDay, memberId: m.id, period: x.p, category: '', note,
     } }));
     go('#/member/' + m.id);
+    savedToast('حُفظت دفعة ' + money(amount) + ' ✓', ops, [{ label: 'إرسال وصل', keep: true, run: () => {
+      const M2 = model();
+      sendTo(m.phone, receiptText(M2, M2.member(m.id) || m, amount, parts, epochDay));
+    } }]);
   },
   txn(form, err) {
     const M = model();
@@ -1377,11 +1540,14 @@ const FORMS = {
     if (type === 'CONTRIBUTION' && !period) return err('اختر الشهر');
     if (epochDay === null) return err('اختر التاريخ');
     const withCat = type === 'EXPENSE' || (type === 'DONATION' && !memberId);
-    write({ op: 'txn', data: {
+    if (!id) hold();
+    const op = write({ op: 'txn', data: {
       id: id || tempId(), type, amount, epochDay, memberId, period,
       category: withCat ? form.category.value.trim() : '', note: form.note.value.trim(),
     } });
     ACTIONS.back();
+    if (id) toast('حُفظ التعديل ✓');
+    else savedToast('حُفظ ' + TYPES[type] + ' ' + money(amount) + ' ✓', [op]);
   },
   settings(form, err) {
     const fee = form.defaultFee.value.trim() ? toAmount(form.defaultFee.value) : 0;
@@ -1415,7 +1581,10 @@ document.addEventListener('submit', (e) => {
 /* ------------------------------------------------------------- start */
 
 window.addEventListener('hashchange', render);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') sync();
+  else if (S.outbox.length) { holdUntil = 0; hideToast(); sync(); } // leaving the app: send now, no undo
+});
 setInterval(() => { if (document.visibilityState === 'visible') sync(); }, POLL_MS);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 render();
