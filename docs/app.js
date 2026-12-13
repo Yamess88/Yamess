@@ -216,34 +216,68 @@ function cleanKey(raw) {
   return String(raw || '').replace(INVISIBLE, '');
 }
 
-async function callSheet(method, body) {
-  let url = S.url;
-  if (method === 'GET') url += (url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(body.key);
-  let res;
+// Safari on iPhone does not let the page read a fetch() reply from Apps Script,
+// so the app talks to the script with <script> tags (JSONP): the request travels
+// in the link and the reply arrives as a function call. Changes too big for a
+// link (uploading a whole backup) are sent with a POST whose reply is not read;
+// the following read shows what the sheet holds.
+const LINK_LIMIT = 1800;
+let cbCount = 0;
+
+function netError() {
+  return new Error(navigator.onLine === false ? 'لا يوجد اتصال بالإنترنت' : 'تعذر الوصول إلى الرابط. تحقق من الإنترنت. (رمز: NET)');
+}
+
+async function reachable() {
+  try { await fetch(S.url, { mode: 'no-cors' }); return true; } catch (e) { return false; }
+}
+
+function jsonp(params) {
+  return new Promise((resolve, reject) => {
+    const cb = '__miloud' + Date.now().toString(36) + (++cbCount);
+    const qs = Object.keys(params).map((k) => k + '=' + encodeURIComponent(params[k])).join('&');
+    const el = document.createElement('script');
+    let done = false;
+    const finish = (fn, v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      window[cb] = () => {};
+      el.remove();
+      fn(v);
+    };
+    const notScript = async () => finish(reject, (await reachable())
+      ? new Error('الرابط يعمل لكنه لا يرد كسكربت الصندوق الجديد. الصق آخر نسخة من Code.gs ثم: Deploy ← Manage deployments ← ✏️ ← Version: New version ← Deploy. (رمز: JS)')
+      : netError());
+    window[cb] = (r) => finish(resolve, r);
+    el.onerror = notScript;
+    el.onload = () => setTimeout(() => { if (!done) notScript(); }, 0);
+    const timer = setTimeout(() => finish(reject, new Error('انتهت مهلة الاتصال، أعد المحاولة')), 90000);
+    el.src = S.url + (S.url.includes('?') ? '&' : '?') + qs + '&callback=' + cb;
+    document.head.appendChild(el);
+  });
+}
+
+async function callSheet(params) {
+  const r = await jsonp(params);
+  if (!r || !r.ok) throw new Error((r && r.error) || 'خطأ غير معروف');
+  return r;
+}
+
+function payloadSize(req) {
+  return encodeURIComponent(JSON.stringify(req)).length;
+}
+
+async function blindPost(req) {
   try {
-    res = await fetch(url, method === 'GET' ? { redirect: 'follow' } : {
-      method: 'POST', redirect: 'follow',
+    await fetch(S.url, {
+      method: 'POST', mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(req),
     });
   } catch (e) {
-    if (navigator.onLine === false) throw new Error('لا يوجد اتصال بالإنترنت');
-    // Tell "no network" apart from "the server answered with something that is not the script".
-    let reached = false;
-    try { await fetch(url, { mode: 'no-cors' }); reached = true; } catch (e2) { /* unreachable */ }
-    throw new Error(reached
-      ? 'وصلنا إلى Google لكن الرد ليس من سكربت الصندوق. تأكد أن الرابط هو رابط Web App (ينتهي بـ /exec)، وأن آخر نسخة منشورة فيها الكود، وأن الوصول «Anyone». (رمز: CORS)'
-      : 'تعذر الوصول إلى الرابط. تحقق من الإنترنت. (رمز: NET)');
+    throw netError();
   }
-  const text = await res.text();
-  let r;
-  try {
-    r = JSON.parse(text);
-  } catch (e) {
-    throw new Error('الرابط لا يعيد بيانات الصندوق. تأكد أنه رابط Web App المنشور بصلاحية «Anyone».');
-  }
-  if (!r.ok) throw new Error(r.error || 'خطأ غير معروف');
-  return r;
 }
 
 async function sync() {
@@ -251,14 +285,34 @@ async function sync() {
   syncing = true;
   status.state = 'syncing';
   updateStatus();
-  const ops = S.outbox.slice();
+  const idMap = {};
   try {
-    const r = await callSheet('POST', { key: S.key, hash: S.hash, ops });
-    S.outbox.splice(0, ops.length);
+    // 1) send the queued changes, a few per request
+    while (S.outbox.length) {
+      const batch = [];
+      for (const op of S.outbox) {
+        if (payloadSize({ key: S.key, ops: batch.concat(op), noData: true }) > LINK_LIMIT) break;
+        batch.push(op);
+      }
+      if (batch.length) {
+        const r = await callSheet({ payload: JSON.stringify({ key: S.key, ops: batch, noData: true }) });
+        Object.assign(idMap, r.idMap || {});
+      } else {
+        // too big for a link: send everything queued in one POST, so new ids
+        // created in it are matched inside the same request
+        batch.push(...S.outbox);
+        await blindPost({ key: S.key, ops: batch, noData: true });
+      }
+      S.outbox = S.outbox.filter((o) => !batch.includes(o));
+      S.outbox.forEach((o) => remap(o, idMap));
+      save();
+    }
+    // 2) read the sheet
+    const r = await callSheet({ payload: JSON.stringify({ key: S.key, hash: S.hash, ops: [] }) });
     if (!r.unchanged) {
       S.data = r.data;
       // changes made while the request was on its way
-      S.outbox.forEach((op) => { remap(op, r.idMap || {}); applyLocal(op); });
+      S.outbox.forEach((op) => { remap(op, idMap); applyLocal(op); });
     }
     S.hash = r.hash;
     S.lastSync = Date.now();
@@ -748,7 +802,7 @@ const FORMS = {
     btn.textContent = 'جارٍ الاتصال…';
     try {
       S.url = url;
-      const info = await callSheet('GET', { key });
+      const info = await callSheet({ key });
       if (!info.members && !info.transactions) {
         const file = form.backup.files && form.backup.files[0];
         if (!file) {
@@ -764,6 +818,11 @@ const FORMS = {
         save();
         await sync();
         if (status.state !== 'ok') throw new Error(status.msg);
+        if (!S.data || !S.data.members || !S.data.members.length) {
+          S.url = '';
+          save();
+          throw new Error('لم تصل البيانات إلى الجدول. أعد المحاولة.');
+        }
         go('#/home');
         return;
       }

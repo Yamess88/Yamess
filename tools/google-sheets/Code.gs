@@ -49,14 +49,22 @@ const DONE_OPS_LIMIT = 400;
 
 /* ------------------------------------------------------------------ web app */
 
+// Browsers (Safari on iPhone) may refuse to let a page read a fetch() reply from
+// Apps Script. The web app therefore also answers GET requests as JSONP:
+//   ?callback=fn&key=…               → fn({ok, name, members, transactions})
+//   ?callback=fn&payload=<json req>  → fn(<same reply as doPost>)
 function doGet(e) {
-  if (String((e && e.parameter && e.parameter.key) || '') !== KEY) return json_({ ok: false, error: 'رمز الربط غير صحيح' });
-  try {
-    const db = load_();
-    return json_({ ok: true, name: db.settings.fundName, members: db.members.length, transactions: validTxns_(db).length });
-  } catch (err) {
-    return json_({ ok: false, error: String(err) });
+  const p = (e && e.parameter) || {};
+  if (p.payload) {
+    let req;
+    try {
+      req = JSON.parse(p.payload);
+    } catch (err) {
+      return reply_({ ok: false, error: 'طلب غير صالح' }, p.callback);
+    }
+    return reply_(handle_(req), p.callback);
   }
+  return reply_(info_(p.key), p.callback);
 }
 
 function doPost(e) {
@@ -66,9 +74,24 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: 'طلب غير صالح' });
   }
-  if (String(req.key || '') !== KEY) return json_({ ok: false, error: 'رمز الربط غير صحيح' });
+  return json_(handle_(req));
+}
+
+function info_(key) {
+  if (String(key || '') !== KEY) return { ok: false, error: 'رمز الربط غير صحيح' };
+  try {
+    const db = load_();
+    return { ok: true, name: db.settings.fundName, members: db.members.length, transactions: validTxns_(db).length };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
+/** req: {key, hash, ops, noData}. Applies the ops and returns the sheet's data. */
+function handle_(req) {
+  if (String(req.key || '') !== KEY) return { ok: false, error: 'رمز الربط غير صحيح' };
   const lock = LockService.getDocumentLock();
-  if (!lock.tryLock(25000)) return json_({ ok: false, error: 'الملف مشغول، أعد المحاولة' });
+  if (!lock.tryLock(25000)) return { ok: false, error: 'الملف مشغول، أعد المحاولة' };
   try {
     const db = load_();
     const ops = req.ops || [];
@@ -80,16 +103,24 @@ function doPost(e) {
       saveDoneOps_(done);
       buildReport_(db);
     }
+    if (req.noData) return { ok: true, idMap: idMap, warnings: db.warnings };
     const data = serialize_(db);
     const hash = Utilities.base64Encode(
       Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(data), Utilities.Charset.UTF_8));
-    if (!ops.length && req.hash === hash) return json_({ ok: true, unchanged: true, hash: hash, warnings: db.warnings });
-    return json_({ ok: true, hash: hash, idMap: idMap, data: data, warnings: db.warnings });
+    if (!ops.length && req.hash === hash) return { ok: true, unchanged: true, hash: hash, warnings: db.warnings };
+    return { ok: true, hash: hash, idMap: idMap, data: data, warnings: db.warnings };
   } catch (err) {
-    return json_({ ok: false, error: String(err) });
+    return { ok: false, error: String(err) };
   } finally {
     lock.releaseLock();
   }
+}
+
+function reply_(o, callback) {
+  const cb = String(callback || '');
+  if (!/^[A-Za-z_$][\w$]{0,63}$/.test(cb)) return json_(o);
+  return ContentService.createTextOutput(cb + '(' + JSON.stringify(o) + ');')
+    .setMimeType(ContentService.MimeType.JAVASCRIPT);
 }
 
 /* ------------------------------------------------------- menu and triggers */
