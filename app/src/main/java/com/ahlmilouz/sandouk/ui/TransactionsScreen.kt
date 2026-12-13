@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DatePicker
@@ -40,6 +41,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,14 +64,24 @@ private const val DAY_MS = 86_400_000L
 fun TransactionsScreen(state: FundState, nav: NavController) {
     // null = all types
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val list = state.txns.filter { filter == null || it.type.name == filter }
+    var query by rememberSaveable { mutableStateOf("") }
+    val q = query.trim()
+    fun hay(t: Txn) = listOf(
+        t.memberId?.let { state.memberNames[it] }.orEmpty(),
+        t.category,
+        t.note,
+        t.amount.toString(),
+        t.period?.let { Fmt.period(it) }.orEmpty(),
+    ).joinToString(" ")
+    val list = state.txns.filter { (filter == null || it.type.name == filter) && (q.isEmpty() || hay(it).contains(q, ignoreCase = true)) }
     val total = list.sumOf { if (it.type.isIncome) it.amount else -it.amount }
 
     AppScaffold(
         title = "العمليات",
+        onBack = { nav.popBackStack() },
         fab = {
-            FloatingActionButton(onClick = { nav.navigate(txnRoute(type = filter.orEmpty())) }) {
-                Icon(Icons.Filled.Add, contentDescription = "عملية جديدة")
+            FloatingActionButton(onClick = { nav.navigate(txnRoute(type = if (filter == "DONATION") "DONATION" else "EXPENSE")) }) {
+                Icon(Icons.Filled.Add, contentDescription = "مصروف أو تبرع جديد")
             }
         },
     ) { pad ->
@@ -94,6 +106,16 @@ fun TransactionsScreen(state: FundState, nav: NavController) {
                 }
             }
             item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    placeholder = { Text("بحث: اسم، بند، مبلغ، شهر…") },
+                    singleLine = true,
+                )
+            }
+            item {
                 Text(
                     "${list.size} عملية • المجموع: ${state.money(kotlin.math.abs(total))}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -101,17 +123,20 @@ fun TransactionsScreen(state: FundState, nav: NavController) {
                 )
             }
             if (list.isEmpty()) item { EmptyHint("لا توجد عمليات") }
-            items(list, key = { it.id }) { t ->
+            items(list.take(300), key = { it.id }) { t ->
                 Card(Modifier.fillMaxWidth()) {
                     TxnRow(t, state) { nav.navigate(txnRoute(id = t.id)) }
                 }
             }
+            if (list.size > 300) item { EmptyHint("يظهر آخر 300 عملية فقط؛ الكل موجود في جدول «العمليات».") }
         }
     }
 }
 
-private val expenseCategories = listOf("مساعدة اجتماعية", "علاج", "مناسبة", "تعليم", "مصاريف إدارية", "أخرى")
-
+/**
+ * Adds an expense or a donation, or edits any transaction.
+ * New payments go through «تسجيل دفعة»; exemptions are only for the months before a member joined.
+ */
 @Composable
 fun TxnEditorScreen(
     state: FundState,
@@ -119,41 +144,63 @@ fun TxnEditorScreen(
     nav: NavController,
     id: Long,
     presetType: String,
-    presetMember: Long,
-    presetPeriod: Int,
 ) {
-    val existing = remember(id) { state.txns.find { it.id == id } }
-    val initialType = existing?.type
-        ?: TxType.entries.find { it.name == presetType }
-        ?: TxType.CONTRIBUTION
-
-    fun defaultAmountFor(memberId: Long, period: Int): String {
-        val m = state.member(memberId) ?: return ""
-        val left = m.monthlyFee - state.paidFor(m.id, period)
-        return if (left > 0) left.toString() else ""
+    val toaster = LocalToaster.current
+    val existing = remember(id) { if (id != 0L) state.txns.find { it.id == id } else null }
+    if (id != 0L && existing == null) {
+        AppScaffold("العملية", onBack = { nav.popBackStack() }) { pad ->
+            Column(Modifier.padding(pad)) { EmptyHint("هذه العملية غير موجودة") }
+        }
+        return
+    }
+    var deleting by remember { mutableStateOf(false) }
+    if (existing != null && existing.type == TxType.EXEMPTION) {
+        AppScaffold(
+            title = "إعفاء",
+            onBack = { nav.popBackStack() },
+            actions = {
+                IconButton(onClick = { deleting = true }) { Icon(Icons.Filled.Delete, contentDescription = "حذف") }
+            },
+        ) { pad ->
+            Card(Modifier.padding(pad).padding(16.dp).fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(existing.memberId?.let { state.memberNames[it] }.orEmpty(), fontWeight = FontWeight.Bold)
+                    Text("معفى من اشتراك ${existing.period?.let { Fmt.period(it) }.orEmpty()}")
+                    Text(
+                        "الإعفاء يكون فقط للأشهر التي سبقت الانتساب. يمكنك حذفه من الزر أعلاه.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (deleting) {
+            ConfirmDialog(
+                title = "حذف الإعفاء",
+                text = "سيُحسب هذا الشهر على العضو. متابعة؟",
+                confirmLabel = "حذف",
+                onConfirm = { vm.deleteTxn(existing); nav.popBackStack() },
+                onDismiss = { deleting = false },
+            )
+        }
+        return
     }
 
-    var type by rememberSaveable { mutableStateOf(initialType) }
-    var memberId by rememberSaveable { mutableLongStateOf(existing?.memberId ?: presetMember) }
-    var period by rememberSaveable {
-        mutableIntStateOf(existing?.period ?: presetPeriod.takeIf { it > 0 } ?: currentPeriod())
-    }
-    var amount by rememberSaveable {
-        mutableStateOf(
-            existing?.amount?.toString()
-                ?: if (initialType == TxType.CONTRIBUTION && presetMember != 0L) defaultAmountFor(presetMember, period) else ""
-        )
-    }
+    val type = existing?.type ?: if (presetType == "DONATION") TxType.DONATION else TxType.EXPENSE
+    var chosen by rememberSaveable { mutableStateOf(type) }
+    var memberId by rememberSaveable { mutableLongStateOf(existing?.memberId ?: 0L) }
+    var period by rememberSaveable { mutableIntStateOf(existing?.period ?: currentPeriod()) }
+    var amount by rememberSaveable { mutableStateOf(existing?.amount?.toString() ?: "") }
     var epochDay by rememberSaveable { mutableLongStateOf(existing?.epochDay ?: todayEpochDay()) }
     var category by rememberSaveable { mutableStateOf(existing?.category ?: "") }
     var note by rememberSaveable { mutableStateOf(existing?.note ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var memberMenu by remember { mutableStateOf(false) }
     var datePicker by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
+    val monthly = chosen == TxType.CONTRIBUTION
 
     AppScaffold(
-        title = if (existing == null) "عملية جديدة" else "تعديل العملية",
+        title = if (existing == null) "${chosen.label} جديد" else "تعديل ${chosen.label}",
         onBack = { nav.popBackStack() },
         actions = {
             if (existing != null) {
@@ -171,81 +218,54 @@ fun TxnEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("نوع العملية", fontWeight = FontWeight.Bold)
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TxType.entries.forEach { t ->
-                    FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t.label) })
+            if (existing == null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(TxType.EXPENSE, TxType.DONATION).forEach { t ->
+                        FilterChip(selected = chosen == t, onClick = { chosen = t }, label = { Text(t.label) })
+                    }
                 }
             }
 
-            val memberLabel = when (type) {
-                TxType.CONTRIBUTION, TxType.EXEMPTION -> "العضو *"
-                TxType.DONATION -> "العضو المتبرع (اختياري)"
-                TxType.EXPENSE -> "لصالح عضو (اختياري)"
-            }
-            Text(memberLabel, fontWeight = FontWeight.Bold)
-            Box {
-                OutlinedButton(onClick = { memberMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(state.memberNames[memberId] ?: "اختر العضو")
-                }
-                DropdownMenu(expanded = memberMenu, onDismissRequest = { memberMenu = false }) {
-                    if (!type.isMonthly) {
+            if (monthly) {
+                Text("العضو", fontWeight = FontWeight.Bold)
+                Text(state.memberNames[memberId] ?: "—")
+                Text("عن شهر", fontWeight = FontWeight.Bold)
+                Card { PeriodSelector(period, { period = it }, Modifier.fillMaxWidth()) }
+            } else {
+                Text(if (chosen == TxType.DONATION) "العضو المتبرع (اختياري)" else "لصالح عضو (اختياري)", fontWeight = FontWeight.Bold)
+                Box {
+                    OutlinedButton(onClick = { memberMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(state.memberNames[memberId] ?: "— بدون عضو —")
+                    }
+                    DropdownMenu(expanded = memberMenu, onDismissRequest = { memberMenu = false }) {
                         DropdownMenuItem(
                             text = { Text("— بدون عضو —") },
                             onClick = { memberId = 0; memberMenu = false },
                         )
-                    }
-                    state.members.filter { it.active || it.id == memberId }.forEach { m ->
-                        DropdownMenuItem(
-                            text = { Text(m.name) },
-                            onClick = {
-                                memberId = m.id
-                                memberMenu = false
-                                if (type == TxType.CONTRIBUTION && existing == null) {
-                                    amount = defaultAmountFor(m.id, period)
-                                }
-                            },
-                        )
+                        state.members.filter { it.active || it.id == memberId }.forEach { m ->
+                            DropdownMenuItem(
+                                text = { Text(m.name) },
+                                onClick = { memberId = m.id; memberMenu = false },
+                            )
+                        }
                     }
                 }
             }
 
-            if (type.isMonthly) {
-                Text("عن شهر", fontWeight = FontWeight.Bold)
-                Card {
-                    PeriodSelector(period, { period = it }, Modifier.fillMaxWidth())
-                }
-                if (memberId != 0L) {
-                    val paid = state.paidFor(memberId, period) -
-                        (existing?.takeIf { it.period == period && it.memberId == memberId }?.amount ?: 0L)
-                    if (paid > 0) {
-                        Text(
-                            "سبق تسجيل ${state.money(paid)} لهذا العضو عن هذا الشهر",
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
-                    }
-                }
-            }
-
-            if (type != TxType.EXEMPTION) {
-                OutlinedTextField(
-                    amount, { amount = it },
-                    label = { Text("المبلغ (${state.settings.currency}) *") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-            }
+            OutlinedTextField(
+                amount, { amount = it },
+                label = { Text("المبلغ (${state.settings.currency}) *") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
 
             Text("التاريخ", fontWeight = FontWeight.Bold)
             OutlinedButton(onClick = { datePicker = true }, modifier = Modifier.fillMaxWidth()) {
                 Text(Fmt.date(epochDay))
             }
 
-            if (type == TxType.EXPENSE) {
+            if (chosen == TxType.EXPENSE) {
                 OutlinedTextField(
                     category, { category = it },
                     label = { Text("البند") },
@@ -256,12 +276,12 @@ fun TxnEditorScreen(
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    expenseCategories.forEach { c ->
+                    state.usedCategories().take(15).forEach { c ->
                         SuggestionChip(onClick = { category = c }, label = { Text(c) })
                     }
                 }
             }
-            if (type == TxType.DONATION && memberId == 0L) {
+            if (chosen == TxType.DONATION && memberId == 0L) {
                 OutlinedTextField(
                     category, { category = it },
                     label = { Text("اسم المتبرع / الجهة") },
@@ -280,29 +300,32 @@ fun TxnEditorScreen(
 
             Button(
                 onClick = {
-                    val v = if (type == TxType.EXEMPTION) 0L else amount.toAmount()
-                    when {
-                        v == null || (v <= 0 && type != TxType.EXEMPTION) -> error = "أدخل مبلغاً صحيحاً"
-                        type.isMonthly && memberId == 0L -> error = "اختر العضو"
-                        else -> {
-                            val base = existing ?: Txn(type = type, amount = v, epochDay = epochDay)
-                            vm.saveTxn(
-                                base.copy(
-                                    type = type,
-                                    amount = v,
-                                    epochDay = epochDay,
-                                    memberId = memberId.takeIf { it != 0L },
-                                    period = if (type.isMonthly) period else null,
-                                    category = when {
-                                        type == TxType.EXPENSE -> category.trim()
-                                        type == TxType.DONATION && memberId == 0L -> category.trim()
-                                        else -> ""
-                                    },
-                                    note = note.trim(),
-                                )
-                            )
-                            nav.popBackStack()
-                        }
+                    val v = amount.toAmount()
+                    if (v == null || v <= 0) {
+                        error = "أدخل مبلغاً صحيحاً"
+                        return@Button
+                    }
+                    val t = Txn(
+                        id = existing?.id ?: 0L,
+                        type = chosen,
+                        amount = v,
+                        epochDay = epochDay,
+                        memberId = memberId.takeIf { it != 0L },
+                        period = if (monthly) period else null,
+                        category = when {
+                            chosen == TxType.EXPENSE -> category.trim()
+                            chosen == TxType.DONATION && memberId == 0L -> category.trim()
+                            else -> ""
+                        },
+                        note = note.trim(),
+                    )
+                    nav.popBackStack()
+                    if (existing != null) {
+                        vm.saveTxn(t)
+                        toaster.show("حُفظ التعديل ✓")
+                    } else {
+                        val token = vm.addTxns(listOf(t))
+                        toaster.saved("حُفظ ${chosen.label} ${state.money(v)} ✓", vm, token)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),

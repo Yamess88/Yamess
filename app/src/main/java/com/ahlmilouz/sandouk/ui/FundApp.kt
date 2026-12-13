@@ -17,18 +17,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -42,20 +44,31 @@ private val tabs = listOf(
     Tab("home", "الرئيسية", Icons.Filled.Home),
     Tab("members", "الأعضاء", Icons.Filled.Person),
     Tab("month", "الاشتراكات", Icons.Filled.DateRange),
-    Tab("txns", "العمليات", Icons.AutoMirrored.Filled.List),
+    Tab("expenses", "المصاريف", Icons.AutoMirrored.Filled.List),
 )
 
 /** Current data, read by every screen (keeps the navigation graph stable). */
 val LocalFundState = compositionLocalOf<FundState> { error("FundState not provided") }
 
 /** Route of the add/edit transaction screen. All arguments are optional. */
-fun txnRoute(id: Long = 0, type: String = "", member: Long = 0, period: Int = 0) =
-    "txn?id=$id&type=$type&member=$member&period=$period"
+fun txnRoute(id: Long = 0, type: String = "") = "txn?id=$id&type=$type&member=0&period=0"
 
 @Composable
 fun FundApp(vm: FundViewModel = viewModel()) {
+    val toaster = remember { Toaster() }
     // While the app is on screen: sync with the sheet now and every 45 seconds.
     val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                // leaving the app: what waits for «تراجع» goes now
+                toaster.hide()
+                vm.flush()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -74,7 +87,7 @@ fun FundApp(vm: FundViewModel = viewModel()) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
 
-    CompositionLocalProvider(LocalFundState provides state) {
+    CompositionLocalProvider(LocalFundState provides state, LocalToaster provides toaster) {
         Scaffold(
             bottomBar = {
                 if (tabs.any { it.route == route }) {
@@ -82,13 +95,7 @@ fun FundApp(vm: FundViewModel = viewModel()) {
                         tabs.forEach { t ->
                             NavigationBarItem(
                                 selected = route == t.route,
-                                onClick = {
-                                    nav.navigate(t.route) {
-                                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
+                                onClick = { nav.openTab(t.route) },
                                 icon = { Icon(t.icon, contentDescription = null) },
                                 label = { Text(t.label) },
                             )
@@ -97,17 +104,38 @@ fun FundApp(vm: FundViewModel = viewModel()) {
                 }
             },
         ) { pad ->
-            NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
+          Box(Modifier.padding(pad).fillMaxSize()) {
+            NavHost(nav, startDestination = "home", modifier = Modifier.fillMaxSize()) {
                 composable("home") { DashboardScreen(LocalFundState.current, vm, nav) }
-                composable("members") { MembersScreen(LocalFundState.current, vm, nav) }
-                composable("month") { MonthScreen(LocalFundState.current, vm) }
+                composable("members") { MembersScreen(LocalFundState.current, nav) }
+                composable("month") { MonthScreen(LocalFundState.current, nav) }
+                composable("expenses") { ExpensesScreen(LocalFundState.current, nav) }
                 composable("txns") { TransactionsScreen(LocalFundState.current, nav) }
+                composable(
+                    "pay?member={member}&from={from}",
+                    arguments = listOf(
+                        navArgument("member") { type = NavType.LongType; defaultValue = 0L },
+                        navArgument("from") { type = NavType.IntType; defaultValue = 0 },
+                    ),
+                ) { entry ->
+                    PayScreen(
+                        LocalFundState.current, vm, nav,
+                        vm.realId(entry.arguments?.getLong("member") ?: 0L),
+                        entry.arguments?.getInt("from") ?: 0,
+                    )
+                }
+                composable(
+                    "memberEdit?id={id}",
+                    arguments = listOf(navArgument("id") { type = NavType.LongType; defaultValue = 0L }),
+                ) { entry ->
+                    MemberEditScreen(LocalFundState.current, vm, nav, vm.realId(entry.arguments?.getLong("id") ?: 0L))
+                }
                 composable("settings") { SettingsScreen(LocalFundState.current, vm, nav) }
                 composable(
                     "member/{id}",
                     arguments = listOf(navArgument("id") { type = NavType.LongType }),
                 ) { entry ->
-                    MemberDetailScreen(LocalFundState.current, vm, nav, entry.arguments?.getLong("id") ?: 0L)
+                    MemberDetailScreen(LocalFundState.current, vm, nav, vm.realId(entry.arguments?.getLong("id") ?: 0L))
                 }
                 composable(
                     "txn?id={id}&type={type}&member={member}&period={period}",
@@ -123,13 +151,13 @@ fun FundApp(vm: FundViewModel = viewModel()) {
                         state = LocalFundState.current,
                         vm = vm,
                         nav = nav,
-                        id = a?.getLong("id") ?: 0L,
+                        id = vm.realId(a?.getLong("id") ?: 0L),
                         presetType = a?.getString("type").orEmpty(),
-                        presetMember = a?.getLong("member") ?: 0L,
-                        presetPeriod = a?.getInt("period") ?: 0,
                     )
                 }
             }
+            ToastHost(toaster, Modifier.align(Alignment.BottomCenter))
+          }
         }
     }
 }

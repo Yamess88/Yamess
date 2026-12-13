@@ -15,6 +15,7 @@ object Fmt {
     fun number(v: Long): String = String.format(Locale.US, "%,d", v)
     fun money(v: Long, currency: String): String = "${number(v)} $currency"
     fun period(p: Int): String = "${months[(p % 100) - 1]} ${p / 100}"
+    fun monthName(p: Int): String = months[(p % 100) - 1]
     fun date(epochDay: Long): String = LocalDate.ofEpochDay(epochDay).format(dateFmt)
 }
 
@@ -22,6 +23,7 @@ fun periodOf(d: LocalDate): Int = d.year * 100 + d.monthValue
 fun periodOfEpochDay(epochDay: Long): Int = periodOf(LocalDate.ofEpochDay(epochDay))
 fun currentPeriod(): Int = periodOf(LocalDate.now())
 fun todayEpochDay(): Long = LocalDate.now().toEpochDay()
+fun epochDayOfPeriod(p: Int): Long = LocalDate.of(p / 100, p % 100, 1).toEpochDay()
 
 fun Int.nextPeriod(): Int {
     val y = this / 100

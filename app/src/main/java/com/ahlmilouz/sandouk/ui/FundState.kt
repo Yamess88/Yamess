@@ -1,15 +1,20 @@
 package com.ahlmilouz.sandouk.ui
 
+import com.ahlmilouz.sandouk.data.FeeStep
+import com.ahlmilouz.sandouk.data.Fees
 import com.ahlmilouz.sandouk.data.FundSettings
 import com.ahlmilouz.sandouk.data.Member
 import com.ahlmilouz.sandouk.data.TxType
 import com.ahlmilouz.sandouk.data.Txn
+import com.ahlmilouz.sandouk.data.feeSteps
 import com.ahlmilouz.sandouk.util.Fmt
 import com.ahlmilouz.sandouk.util.currentPeriod
+import com.ahlmilouz.sandouk.util.epochDayOfPeriod
+import com.ahlmilouz.sandouk.util.nextPeriod
 import com.ahlmilouz.sandouk.util.periodOfEpochDay
-import com.ahlmilouz.sandouk.util.periodsBetween
 import com.ahlmilouz.sandouk.util.prevPeriod
 import com.ahlmilouz.sandouk.util.todayEpochDay
+import java.util.Locale
 
 data class MemberStats(
     val member: Member,
@@ -31,6 +36,29 @@ data class MonthSummary(val period: Int, val rows: List<MonthRow>) {
     val paidCount: Int get() = rows.count { it.isPaid }
     val unpaid: List<MonthRow> get() = rows.filter { !it.isPaid && it.due > 0 }
 }
+
+/** One fiscal year, counted as the manager's sheet counts it. */
+data class YearSummary(
+    val year: Int,
+    val label: String,
+    val months: List<Int>,
+    val opening: Long,
+    val contrib: Long,
+    val donations: Long,
+    val expenses: Long,
+    /** Paid in advance for months after this year. */
+    val ahead: Long,
+    val list: List<Txn>,
+    /** Arrears of this year's months already over. */
+    val arrears: Long,
+    /** Arrears left from the years before. */
+    val before: Long,
+) {
+    val closing: Long get() = opening + contrib + donations - expenses
+}
+
+/** One month of a payment: how much goes to it, and whether that completes it. */
+data class PayPart(val period: Int, val amount: Long, val full: Boolean)
 
 data class FundState(
     val settings: FundSettings,
@@ -54,7 +82,16 @@ data class FundState(
             .toSet()
     }
 
-    val totalArrears: Long by lazy { members.filter { it.active }.sumOf { stats(it).arrears } }
+    private val lastPaidById: Map<Long, Int> by lazy {
+        val out = HashMap<Long, Int>()
+        contributionsByMemberPeriod.forEach { (k, v) ->
+            if (v > 0 && k.second > (out[k.first] ?: 0)) out[k.first] = k.second
+        }
+        out
+    }
+
+    private val feeCache = HashMap<Long, List<FeeStep>>()
+    private val statsCache = HashMap<Long, MemberStats>()
 
     fun isExempt(memberId: Long, period: Int): Boolean = (memberId to period) in exemptions
 
@@ -62,22 +99,132 @@ data class FundState(
 
     fun member(id: Long): Member? = members.find { it.id == id }
 
+    /* ------------------------------------------------------------ fees */
+
+    fun feeSteps(m: Member): List<FeeStep> = feeCache.getOrPut(m.id) { m.feeSteps }
+
+    fun feeAt(m: Member, period: Int): Long = Fees.at(feeSteps(m), period)
+
+    fun feeNow(m: Member): Long = feeAt(m, currentPeriod())
+
+    /* ---------------------------------------------------- fiscal years */
+
+    val fyStart: Int get() = settings.fyStart.coerceIn(1, 12)
+
+    fun fyOf(p: Int): Int = if (p % 100 >= fyStart) p / 100 else p / 100 - 1
+
+    fun fyMonths(y: Int): List<Int> {
+        val out = ArrayList<Int>(12)
+        var p = y * 100 + fyStart
+        repeat(12) { out += p; p = p.nextPeriod() }
+        return out
+    }
+
+    fun fyLabel(y: Int): String = String.format(Locale.US, "%02d-%02d", y % 100, (y + 1) % 100)
+
+    val fyNow: Int get() = fyOf(currentPeriod())
+
+    /** Years that hold data, up to next year. */
+    val years: List<Int> by lazy {
+        val set = sortedSetOf(fyNow, fyOf(settings.startPeriod))
+        txns.forEach { set += fyOf(it.period ?: periodOfEpochDay(it.epochDay)) }
+        set.filter { it <= fyNow + 1 }
+    }
+
+    /* -------------------------------------------------------- members */
+
     /** First month a member owes a contribution. */
     fun memberStart(m: Member): Int = maxOf(settings.startPeriod, periodOfEpochDay(m.joinedEpochDay))
 
     fun paidFor(memberId: Long, period: Int): Long = contributionsByMemberPeriod[memberId to period] ?: 0
 
     fun dueFor(m: Member, period: Int): Long =
-        if (m.active && m.monthlyFee > 0 && period >= memberStart(m) && !isExempt(m.id, period)) m.monthlyFee else 0
+        if (m.active && period >= memberStart(m) && !isExempt(m.id, period)) feeAt(m, period) else 0
 
-    fun stats(m: Member): MemberStats {
+    /** Latest month with a payment, or 0. */
+    fun lastPaid(m: Member): Int = lastPaidById[m.id] ?: 0
+
+    /** Where a new payment starts: the month after the last one paid (or that month, if partly paid). */
+    fun payFrom(m: Member): Int {
+        val last = lastPaid(m)
+        if (last == 0) return memberStart(m)
+        val p = if (paidFor(m.id, last) < feeAt(m, last)) last else last.nextPeriod()
+        return maxOf(p, memberStart(m))
+    }
+
+    /** Spreads an amount over the months, oldest first. */
+    fun spread(m: Member, amount: Long, from: Int): List<PayPart> {
+        val out = mutableListOf<Pair<Int, Long>>()
+        var left = amount
+        var p = from
+        var i = 0
+        while (left > 0 && i < 240) {
+            if (!isExempt(m.id, p)) {
+                val fee = feeAt(m, p)
+                if (fee <= 0) break
+                val need = fee - paidFor(m.id, p)
+                if (need > 0) {
+                    val x = minOf(need, left)
+                    out += p to x
+                    left -= x
+                }
+            }
+            p = p.nextPeriod()
+            i++
+        }
+        if (left > 0) {
+            // no fee left to fill: the rest goes with the last month
+            if (out.isNotEmpty()) out[out.size - 1] = out.last().first to out.last().second + left
+            else out += from to left
+        }
+        return out.map { (q, x) -> PayPart(q, x, x + paidFor(m.id, q) >= feeAt(m, q)) }
+    }
+
+    /** What is still owed for the months [from]..[to]. */
+    fun owed(m: Member, from: Int, to: Int): Long {
+        var sum = 0L
+        var p = from
+        while (p <= to) {
+            sum += maxOf(0L, dueFor(m, p) - paidFor(m.id, p))
+            p = p.nextPeriod()
+        }
+        return sum
+    }
+
+    /** The amount that pays the next [n] unpaid months from [from]. */
+    fun forMonths(m: Member, from: Int, n: Int): Long {
+        var sum = 0L
+        var p = from
+        var k = 0
+        var i = 0
+        while (k < n && i < 240) {
+            if (!isExempt(m.id, p)) {
+                val need = feeAt(m, p) - paidFor(m.id, p)
+                if (need > 0) { sum += need; k++ }
+            }
+            p = p.nextPeriod()
+            i++
+        }
+        return sum
+    }
+
+    fun stats(m: Member): MemberStats = statsCache.getOrPut(m.id) {
         val payments = txns.filter { it.memberId == m.id && it.type.isIncome }
         // Like the fund's spreadsheet: a month is overdue once it is over.
-        val unpaid = periodsBetween(memberStart(m), currentPeriod().prevPeriod())
-            .filter { dueFor(m, it) > paidFor(m.id, it) }
-        val arrears = unpaid.sumOf { dueFor(m, it) - paidFor(m.id, it) }
-        return MemberStats(m, payments.sumOf { it.amount }, unpaid, arrears, payments)
+        val unpaid = mutableListOf<Int>()
+        var arrears = 0L
+        val end = currentPeriod().prevPeriod()
+        var p = memberStart(m)
+        while (p <= end) {
+            val due = dueFor(m, p)
+            val paid = paidFor(m.id, p)
+            if (due > paid) { unpaid += p; arrears += due - paid }
+            p = p.nextPeriod()
+        }
+        MemberStats(m, payments.sumOf { it.amount }, unpaid, arrears, payments)
     }
+
+    val totalArrears: Long by lazy { members.filter { it.active }.sumOf { stats(it).arrears } }
 
     fun monthSummary(period: Int): MonthSummary {
         val rows = members.mapNotNull { m ->
@@ -89,18 +236,91 @@ data class FundState(
         return MonthSummary(period, rows)
     }
 
+    /** A member's arrears for one fiscal year: fees of the months already over, less all paid for that year. */
+    fun yearArrears(m: Member, y: Int): Long {
+        val end = currentPeriod().prevPeriod()
+        var due = 0L
+        var got = 0L
+        fyMonths(y).forEach { p ->
+            if (p <= end) due += dueFor(m, p)
+            got += paidFor(m.id, p)
+        }
+        return maxOf(0L, due - got)
+    }
+
+    fun year(y: Int): YearSummary {
+        val months = fyMonths(y)
+        val first = months.first()
+        val last = months.last()
+        val d0 = epochDayOfPeriod(first)
+        val d1 = epochDayOfPeriod(last.nextPeriod())
+        var opening = 0L
+        var contrib = 0L
+        var donations = 0L
+        var expenses = 0L
+        var ahead = 0L
+        val list = mutableListOf<Txn>()
+        txns.forEach { t ->
+            when (t.type) {
+                TxType.CONTRIBUTION -> {
+                    val p = t.period ?: periodOfEpochDay(t.epochDay)
+                    when {
+                        p < first -> opening += t.amount
+                        p <= last -> contrib += t.amount
+                        else -> ahead += t.amount
+                    }
+                }
+                TxType.DONATION, TxType.EXPENSE -> {
+                    val sign = if (t.type == TxType.EXPENSE) -1 else 1
+                    when {
+                        t.epochDay < d0 -> { opening += sign * t.amount }
+                        t.epochDay < d1 -> {
+                            if (sign > 0) donations += t.amount else expenses += t.amount
+                        }
+                    }
+                }
+                TxType.EXEMPTION -> {}
+            }
+            val p = t.period
+            val inYear = if (p != null) p in first..last else t.epochDay in d0 until d1
+            if (inYear) list += t
+        }
+        var arrears = 0L
+        var before = 0L
+        members.filter { it.active }.forEach { m ->
+            arrears += yearArrears(m, y)
+            for (x in fyOf(memberStart(m)) until y) before += yearArrears(m, x)
+        }
+        return YearSummary(y, fyLabel(y), months, opening, contrib, donations, expenses, ahead, list, arrears, before)
+    }
+
+    /** Expense items used before, most used first, then the usual ones. */
+    fun usedCategories(): List<String> {
+        val n = txns.filter { it.type == TxType.EXPENSE && it.category.isNotBlank() }
+            .groupingBy { it.category }.eachCount()
+        val seen = n.entries.sortedByDescending { it.value }.take(40).map { it.key }
+        return seen + EXPENSE_CATEGORIES.filter { it !in n }
+    }
+
+    /* ---------------------------------------------------------- texts */
+
     /** Plain-text report, ready to paste in a WhatsApp group. */
     fun report(): String {
         val p = currentPeriod()
+        val y = year(fyNow)
         val month = monthSummary(p)
         val sb = StringBuilder()
-        sb.appendLine("📊 ${settings.fundName}")
+        sb.appendLine("📊 ${settings.fundName} — السنة المالية ${y.label}")
         sb.appendLine("التاريخ: ${Fmt.date(todayEpochDay())}")
         sb.appendLine()
-        sb.appendLine("💰 الرصيد الحالي: ${money(balance)}")
-        sb.appendLine("⬆️ إجمالي المداخيل: ${money(income)}")
-        sb.appendLine("⬇️ إجمالي المصاريف: ${money(expense)}")
-        if (totalArrears > 0) sb.appendLine("⏳ إجمالي المتأخرات: ${money(totalArrears)}")
+        sb.appendLine("💰 الرصيد: ${money(y.closing)}")
+        sb.appendLine("⬆️ اشتراكات السنة: ${money(y.contrib)}")
+        if (y.donations > 0) sb.appendLine("🎁 تبرعات السنة: ${money(y.donations)}")
+        sb.appendLine("⬇️ مصاريف السنة: ${money(y.expenses)}")
+        if (y.arrears + y.before > 0) {
+            val split = if (y.before > 0) " (السنة ${money(y.arrears)} + السنوات السابقة ${money(y.before)})" else ""
+            sb.appendLine("⏳ إجمالي المستحقات: ${money(y.arrears + y.before)}$split")
+        }
         sb.appendLine()
         sb.appendLine("📅 اشتراكات ${Fmt.period(p)}: ${money(month.collected)} من ${money(month.expected)}")
         val paid = month.rows.filter { it.isPaid }
@@ -110,7 +330,7 @@ data class FundState(
         if (month.unpaid.isNotEmpty()) {
             sb.appendLine("⏳ لم يدفعوا بعد (${month.unpaid.size}): " + month.unpaid.joinToString("، ") { it.member.name })
         }
-        val lastExpenses = txns.filter { it.type == TxType.EXPENSE }.take(5)
+        val lastExpenses = y.list.filter { it.type == TxType.EXPENSE }.take(5)
         if (lastExpenses.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("🧾 آخر المصاريف:")
@@ -121,4 +341,49 @@ data class FundState(
         }
         return sb.toString().trim()
     }
+
+    private fun monthsText(list: List<Int>): String =
+        if (list.size <= 6) list.joinToString("، ") { Fmt.period(it) }
+        else "من ${Fmt.period(list.first())} إلى ${Fmt.period(list.last())} (${list.size} شهراً)"
+
+    fun remindText(m: Member): String {
+        val st = stats(m)
+        // the current month too, when it is not paid yet
+        val cur = currentPeriod()
+        val left = maxOf(0L, dueFor(m, cur) - paidFor(m.id, cur))
+        val months = if (left > 0) st.unpaidPeriods + cur else st.unpaidPeriods
+        return "السلام عليكم ${m.name}\nتذكير ودي من ${settings.fundName}:\n" +
+            "الاشتراكات غير المسددة: ${monthsText(months)}\nالمجموع: ${money(st.arrears + left)}\nجزاكم الله خيرا"
+    }
+
+    fun receiptText(m: Member, amount: Long, parts: List<PayPart>, epochDay: Long): String {
+        val st = stats(m)
+        return listOf(
+            "🧾 وصل استلام — ${settings.fundName}",
+            "الاسم: ${m.name}",
+            "المبلغ: ${money(amount)}",
+            "عن: " + parts.joinToString("، ") { Fmt.period(it.period) + if (it.full) "" else " (جزئي ${money(it.amount)})" },
+            "التاريخ: ${Fmt.date(epochDay)}",
+            if (st.arrears > 0) "المتبقي عليه: ${money(st.arrears)}" else "لا متأخرات عليه ✓",
+            "جزاكم الله خيرا",
+        ).joinToString("\n")
+    }
+
+    fun unpaidListText(p: Int): String {
+        val mo = monthSummary(p)
+        val lines = mutableListOf(
+            "📋 اشتراكات ${Fmt.period(p)} — ${settings.fundName}",
+            "دفع ${mo.paidCount} من ${mo.rows.size} • المحصّل ${money(mo.collected)} من ${money(mo.expected)}",
+            "",
+        )
+        if (mo.unpaid.isNotEmpty()) {
+            lines += "لم يكملوا الدفع بعد:"
+            mo.unpaid.forEachIndexed { i, r -> lines += "${i + 1}. ${r.member.name} — ${money(r.due - r.paid)}" }
+        } else {
+            lines += "الجميع دفع ✓ جزاكم الله خيرا"
+        }
+        return lines.joinToString("\n")
+    }
 }
+
+val EXPENSE_CATEGORIES = listOf("مساعدة اجتماعية", "علاج", "مناسبة", "تعليم", "مصاريف إدارية", "أخرى")

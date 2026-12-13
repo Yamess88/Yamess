@@ -1,15 +1,16 @@
 package com.ahlmilouz.sandouk.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -19,24 +20,28 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,23 +54,46 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.ahlmilouz.sandouk.data.Member
+import com.ahlmilouz.sandouk.data.withFeeFrom
 import com.ahlmilouz.sandouk.util.Fmt
 import com.ahlmilouz.sandouk.util.currentPeriod
+import com.ahlmilouz.sandouk.util.epochDayOfPeriod
+import com.ahlmilouz.sandouk.util.periodOfEpochDay
+import com.ahlmilouz.sandouk.util.todayEpochDay
+
+private enum class MemberFilter(val label: String) { ALL("الكل"), LATE("عليهم متأخرات"), OK("منتظمون"), OFF("موقوفون") }
 
 @Composable
-fun MembersScreen(state: FundState, vm: FundViewModel, nav: NavController) {
+fun MembersScreen(state: FundState, nav: NavController) {
     var query by rememberSaveable { mutableStateOf("") }
-    var adding by remember { mutableStateOf(false) }
-    val list = state.members.filter {
-        query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) || it.phone.contains(query.trim())
+    var filter by rememberSaveable { mutableStateOf(MemberFilter.ALL) }
+    val rows = state.members.map { it to state.stats(it) }
+    fun matches(f: MemberFilter, m: Member, st: MemberStats) = when (f) {
+        MemberFilter.ALL -> true
+        MemberFilter.LATE -> m.active && st.arrears > 0
+        MemberFilter.OK -> m.active && st.arrears == 0L
+        MemberFilter.OFF -> !m.active
     }
+    val late = rows.filter { (m, st) -> matches(MemberFilter.LATE, m, st) }
+    val q = query.trim()
+    val list = rows
+        .filter { (m, st) -> matches(filter, m, st) }
+        .filter { (m, _) -> q.isEmpty() || m.name.contains(q, ignoreCase = true) || m.phone.contains(q) }
+        .let { l -> if (filter == MemberFilter.LATE) l.sortedByDescending { it.second.arrears } else l }
 
     AppScaffold(
-        title = "الأعضاء (${state.members.size})",
-        fab = {
-            FloatingActionButton(onClick = { adding = true }) {
-                Icon(Icons.Filled.Add, contentDescription = "إضافة عضو")
+        title = "الأعضاء",
+        actions = {
+            IconButton(onClick = { nav.navigate(memberEditRoute()) }) {
+                Icon(Icons.Filled.Add, contentDescription = "عضو جديد")
             }
+        },
+        fab = {
+            ExtendedFloatingActionButton(
+                onClick = { nav.navigate(memberEditRoute()) },
+                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                text = { Text("عضو جديد") },
+            )
         },
     ) { pad ->
         LazyColumn(
@@ -73,6 +101,38 @@ fun MembersScreen(state: FundState, vm: FundViewModel, nav: NavController) {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatCard(
+                        "الأعضاء النشطون",
+                        "${state.members.count { it.active }} من ${state.members.size}",
+                        IncomeColor,
+                        Modifier.weight(1f),
+                    )
+                    StatCard(
+                        "المتأخرات حتى الآن",
+                        state.money(late.sumOf { it.second.arrears }),
+                        ExpenseColor,
+                        Modifier.weight(1f),
+                        sub = "${late.size} عضو",
+                        onClick = { filter = MemberFilter.LATE },
+                    )
+                }
+            }
+            item {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MemberFilter.entries.forEach { f ->
+                        FilterChip(
+                            selected = filter == f,
+                            onClick = { filter = f },
+                            label = { Text("${f.label} ${rows.count { (m, st) -> matches(f, m, st) }}") },
+                        )
+                    }
+                }
+            }
             item {
                 OutlinedTextField(
                     value = query,
@@ -84,12 +144,14 @@ fun MembersScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                 )
             }
             if (state.members.isEmpty()) {
-                item { EmptyHint("لا يوجد أعضاء بعد. اضغط + لإضافة أول عضو.") }
+                item { EmptyHint("لا يوجد أعضاء بعد. اضغط «عضو جديد» لإضافة أول عضو.") }
+            } else if (list.isEmpty()) {
+                item { EmptyHint("لا يوجد أعضاء") }
             }
-            items(list, key = { it.id }) { m ->
-                val st = state.stats(m)
+            items(list, key = { it.first.id }) { (m, st) ->
                 Card(Modifier.fillMaxWidth().clickable { nav.navigate("member/${m.id}") }) {
                     ListItem(
+                        leadingContent = { Avatar(m.name) },
                         headlineContent = {
                             Text(
                                 if (m.active) m.name else "${m.name} (موقوف)",
@@ -97,18 +159,13 @@ fun MembersScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                             )
                         },
                         supportingContent = {
-                            Text(
-                                buildString {
-                                    if (m.monthlyFee > 0) append("الاشتراك: ${state.money(m.monthlyFee)}/شهر • ")
-                                    append("المدفوع: ${state.money(st.totalPaid)}")
-                                }
-                            )
+                            Text("${state.money(state.feeNow(m))} / شهر • المدفوع ${state.money(st.totalPaid)}")
                         },
                         trailingContent = {
                             when {
-                                !m.active || m.monthlyFee == 0L -> {}
-                                st.unpaidPeriods.isEmpty() -> Text("منتظم", color = IncomeColor)
-                                else -> Text("عليه ${state.money(st.arrears)}", color = ExpenseColor)
+                                !m.active -> {}
+                                st.arrears == 0L -> Text("منتظم", color = IncomeColor)
+                                else -> Text(state.money(st.arrears), color = ExpenseColor, fontWeight = FontWeight.Bold)
                             }
                         },
                     )
@@ -116,21 +173,14 @@ fun MembersScreen(state: FundState, vm: FundViewModel, nav: NavController) {
             }
         }
     }
-
-    if (adding) {
-        MemberDialog(
-            initial = null,
-            defaultFee = state.settings.defaultFee,
-            onDismiss = { adding = false },
-            onSave = { vm.saveMember(it); adding = false },
-        )
-    }
 }
 
 @Composable
 fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, id: Long) {
     val context = LocalContext.current
     val member = state.member(id)
+    var gridYear by rememberSaveable { mutableIntStateOf(state.fyNow) }
+    var deleting by remember { mutableStateOf(false) }
     if (member == null) {
         AppScaffold("العضو", onBack = { nav.popBackStack() }) { pad ->
             Column(Modifier.padding(pad)) { EmptyHint("هذا العضو غير موجود") }
@@ -138,26 +188,16 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
         return
     }
     val st = state.stats(member)
-    var editing by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
     val hasTxns = state.txns.any { it.memberId == member.id }
+    val steps = state.feeSteps(member)
+    val last = state.lastPaid(member)
+    val shownYear = if (gridYear in state.years) gridYear else state.fyNow
 
     AppScaffold(
         title = member.name,
         onBack = { nav.popBackStack() },
         actions = {
-            if (st.unpaidPeriods.isNotEmpty()) {
-                IconButton(onClick = {
-                    val months = st.unpaidPeriods.joinToString("، ") { Fmt.period(it) }
-                    val total = st.arrears
-                    shareText(
-                        context,
-                        "السلام عليكم ${member.name}\nتذكير ودي من ${state.settings.fundName}:\n" +
-                            "الاشتراكات غير المسددة: $months\nالمجموع: ${state.money(total)}\nجزاكم الله خيرا",
-                    )
-                }) { Icon(Icons.Filled.Share, contentDescription = "إرسال تذكير") }
-            }
-            IconButton(onClick = { editing = true }) {
+            IconButton(onClick = { nav.navigate(memberEditRoute(member.id)) }) {
                 Icon(Icons.Filled.Edit, contentDescription = "تعديل")
             }
             IconButton(onClick = { deleting = true }) {
@@ -165,14 +205,13 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
             }
         },
         fab = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    val p = st.unpaidPeriods.firstOrNull() ?: currentPeriod()
-                    nav.navigate(txnRoute(type = "CONTRIBUTION", member = member.id, period = p))
-                },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text("تسجيل دفعة") },
-            )
+            if (member.active) {
+                ExtendedFloatingActionButton(
+                    onClick = { nav.navigate(payRoute(member.id)) },
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("تسجيل دفعة") },
+                )
+            }
         },
     ) { pad ->
         LazyColumn(
@@ -182,34 +221,101 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
         ) {
             item {
                 Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (member.phone.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("الهاتف: ${member.phone}", Modifier.weight(1f))
-                                IconButton(onClick = {
-                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${member.phone}")))
-                                }) { Icon(Icons.Filled.Phone, contentDescription = "اتصال") }
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(member.name, big = true)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                member.name + if (member.active) "" else " (موقوف)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "منتسب منذ ${Fmt.period(periodOfEpochDay(member.joinedEpochDay))}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (member.phone.isNotBlank()) {
+                                Text(member.phone, color = IncomeColor, modifier = Modifier.clickable { dial(context, member.phone) })
+                            } else {
+                                Text(
+                                    "＋ أضف رقم الهاتف",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable { nav.navigate(memberEditRoute(member.id)) },
+                                )
                             }
                         }
-                        Text(
-                            if (member.monthlyFee > 0) "الاشتراك الشهري: ${state.money(member.monthlyFee)}"
-                            else "بدون اشتراك شهري ثابت"
-                        )
-                        Text("تاريخ الانضمام: ${Fmt.date(member.joinedEpochDay)}")
-                        Text("الحالة: " + if (member.active) "نشط" else "موقوف")
-                        if (member.notes.isNotBlank()) Text("ملاحظات: ${member.notes}")
                     }
+                }
+            }
+            if (member.active && (st.unpaidPeriods.isNotEmpty() || member.phone.isNotBlank())) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (st.unpaidPeriods.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { sendTo(context, member.phone, state.remindText(member)) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.Notifications, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (waPhone(member.phone).isNotEmpty()) "تذكير واتساب" else "تذكير")
+                            }
+                        }
+                        if (member.phone.isNotBlank()) {
+                            OutlinedButton(onClick = { dial(context, member.phone) }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Filled.Phone, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("اتصال")
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                YearGrid(state, member, shownYear, { gridYear = it }) { p -> nav.navigate(payRoute(member.id, p)) }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatCard("الاشتراك الشهري", state.money(state.feeNow(member)), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                    StatCard(
+                        "المتأخرات",
+                        state.money(st.arrears),
+                        if (st.arrears > 0) ExpenseColor else IncomeColor,
+                        Modifier.weight(1f),
+                    )
                 }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     StatCard("مجموع ما دفعه", state.money(st.totalPaid), IncomeColor, Modifier.weight(1f))
                     StatCard(
-                        "المتأخرات",
-                        state.money(st.arrears),
-                        if (st.unpaidPeriods.isEmpty()) IncomeColor else ExpenseColor,
+                        "آخر شهر مدفوع",
+                        if (last > 0) Fmt.period(last) else "لا يوجد",
+                        MaterialTheme.colorScheme.onSurface,
                         Modifier.weight(1f),
                     )
+                }
+            }
+            if (steps.size > 1) {
+                item { SectionTitle("سجل مبلغ الاشتراك") }
+                item {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            steps.reversed().forEach { s ->
+                                ListItem(
+                                    headlineContent = { Text(if (s.from > 0) "ابتداءً من ${Fmt.period(s.from)}" else "في البداية") },
+                                    trailingContent = { Text(state.money(s.fee), fontWeight = FontWeight.Bold) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (member.notes.isNotBlank()) {
+                item {
+                    Card(Modifier.fillMaxWidth()) {
+                        Text(member.notes, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             if (st.unpaidPeriods.isNotEmpty()) {
@@ -220,9 +326,7 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 chunk.forEach { p ->
                                     AssistChip(
-                                        onClick = {
-                                            nav.navigate(txnRoute(type = "CONTRIBUTION", member = member.id, period = p))
-                                        },
+                                        onClick = { nav.navigate(payRoute(member.id, p)) },
                                         label = { Text(Fmt.period(p)) },
                                     )
                                 }
@@ -241,14 +345,6 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
         }
     }
 
-    if (editing) {
-        MemberDialog(
-            initial = member,
-            defaultFee = state.settings.defaultFee,
-            onDismiss = { editing = false },
-            onSave = { vm.saveMember(it); editing = false },
-        )
-    }
     if (deleting) {
         if (hasTxns) {
             AlertDialog(
@@ -282,73 +378,141 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
     }
 }
 
+/** Adds a member, or edits one. A new fee counts from a chosen month; the months before keep theirs. */
 @Composable
-fun MemberDialog(
-    initial: Member?,
-    defaultFee: Long,
-    onDismiss: () -> Unit,
-    onSave: (Member) -> Unit,
-) {
+fun MemberEditScreen(state: FundState, vm: FundViewModel, nav: NavController, id: Long) {
+    val toaster = LocalToaster.current
+    val initial = remember(id) { if (id != 0L) state.member(id) else null }
+    val cur = currentPeriod()
     var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
     var phone by rememberSaveable { mutableStateOf(initial?.phone ?: "") }
     var fee by rememberSaveable {
-        mutableStateOf((initial?.monthlyFee ?: defaultFee).let { if (it > 0) it.toString() else "" })
+        mutableStateOf(if (initial == null && state.settings.defaultFee > 0) state.settings.defaultFee.toString() else "")
     }
+    var feeFrom by rememberSaveable { mutableIntStateOf(cur) }
+    var joined by rememberSaveable { mutableIntStateOf(cur) }
+    var exempt by rememberSaveable { mutableStateOf(true) }
     var notes by rememberSaveable { mutableStateOf(initial?.notes ?: "") }
     var active by rememberSaveable { mutableStateOf(initial?.active ?: true) }
     var error by remember { mutableStateOf<String?>(null) }
+    val before = state.fyMonths(state.fyOf(joined)).filter { it < joined }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "عضو جديد" else "تعديل العضو") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(name, { name = it }, label = { Text("الاسم *") }, singleLine = true)
-                OutlinedTextField(
-                    phone, { phone = it },
-                    label = { Text("الهاتف") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                )
+    AppScaffold(
+        title = if (initial == null) "عضو جديد" else "تعديل العضو",
+        onBack = { nav.popBackStack() },
+    ) { pad ->
+        Column(
+            Modifier
+                .padding(pad)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(name, { name = it }, label = { Text("الاسم *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                phone, { phone = it },
+                label = { Text("الهاتف") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            )
+            if (initial != null) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row {
+                            Text("الاشتراك الشهري الآن", Modifier.weight(1f))
+                            Text(state.money(state.feeNow(initial)), fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedTextField(
+                            fee, { fee = it },
+                            label = { Text("مبلغ جديد (اتركه فارغاً إن لم يتغير)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                        if (fee.isNotBlank()) {
+                            Text("ابتداءً من شهر", fontWeight = FontWeight.Bold)
+                            PeriodSelector(feeFrom, { feeFrom = it }, Modifier.fillMaxWidth())
+                            Text(
+                                "الأشهر التي قبله تبقى بالمبلغ القديم.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
                 OutlinedTextField(
                     fee, { fee = it },
-                    label = { Text("الاشتراك الشهري") },
-                    supportingText = { Text("اتركه فارغاً إذا لم يكن له اشتراك ثابت") },
+                    label = { Text("الاشتراك الشهري *") },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
-                OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") })
+                Text("شهر الانتساب", fontWeight = FontWeight.Bold)
+                Card { PeriodSelector(joined, { joined = it }, Modifier.fillMaxWidth()) }
+                if (before.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = exempt, onCheckedChange = { exempt = it })
+                        Text(
+                            "إعفاء الأشهر التي سبقت انتسابه في السنة المالية ${state.fyLabel(state.fyOf(joined))} " +
+                                "(${before.size} ${if (before.size == 1) "شهر" else "أشهر"}: ${Fmt.period(before.first())}" +
+                                (if (before.size > 1) " – ${Fmt.period(before.last())}" else "") + ")",
+                            Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") }, modifier = Modifier.fillMaxWidth())
+            if (initial != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("عضو نشط", Modifier.weight(1f))
                     Switch(checked = active, onCheckedChange = { active = it })
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val feeValue = if (fee.isBlank()) 0L else fee.toAmount()
-                when {
-                    name.isBlank() -> error = "الاسم مطلوب"
-                    feeValue == null || feeValue < 0 -> error = "مبلغ الاشتراك غير صحيح"
-                    else -> {
-                        val base = initial ?: Member(name = "")
-                        onSave(
-                            base.copy(
-                                name = name.trim(),
-                                phone = phone.trim(),
-                                monthlyFee = feeValue,
-                                notes = notes.trim(),
-                                active = active,
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button(
+                onClick = {
+                    val n = name.replace(Regex("\\s+"), " ").trim()
+                    val feeValue = if (fee.isBlank()) null else fee.toAmount()
+                    when {
+                        n.isEmpty() -> error = "الاسم مطلوب"
+                        fee.isNotBlank() && (feeValue == null || feeValue < 0) -> error = "مبلغ الاشتراك غير صحيح"
+                        state.members.any { it.name == n && it.id != initial?.id } -> error = "يوجد عضو بنفس الاسم"
+                        initial != null && feeValue != null && feeFrom < state.memberStart(initial) ->
+                            error = "الشهر قبل انتساب العضو"
+                        initial == null && (feeValue == null || feeValue <= 0) -> error = "أدخل مبلغ الاشتراك الشهري"
+                        initial != null -> {
+                            var m = initial.copy(name = n, phone = phone.trim(), notes = notes.trim(), active = active)
+                            if (feeValue != null) m = m.withFeeFrom(feeFrom, feeValue)
+                            vm.saveMember(m)
+                            nav.popBackStack()
+                            toaster.show("حُفظت بيانات $n ✓")
+                        }
+                        else -> {
+                            val f = feeValue ?: 0L
+                            val (newId, token) = vm.addMember(
+                                Member(
+                                    name = n,
+                                    phone = phone.trim(),
+                                    monthlyFee = f,
+                                    fees = "0:$f",
+                                    active = true,
+                                    joinedEpochDay = epochDayOfPeriod(joined),
+                                    notes = notes.trim(),
+                                ),
+                                if (exempt) before else emptyList(),
+                                todayEpochDay(),
                             )
-                        )
+                            nav.popBackStack()
+                            nav.navigate("member/$newId")
+                            toaster.saved("أُضيف $n ✓", vm, token, afterUndo = { nav.popBackStack() })
+                        }
                     }
-                }
-            }) { Text("حفظ") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
-    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("حفظ") }
+        }
+    }
 }

@@ -44,4 +44,10 @@ interface FundDao {
 
     @Insert
     suspend fun insertTxns(list: List<Txn>)
+
+    @Query("DELETE FROM members WHERE id = :id")
+    suspend fun deleteMemberById(id: Long)
+
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteTxnById(id: Long)
 }

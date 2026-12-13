@@ -50,6 +50,25 @@ class SyncStore(context: Context) {
         prefs.edit().putString("outbox", rest.toString()).commit()
     }
 
+    /** True if none of these operations has been sent yet. */
+    @Synchronized
+    fun hasAll(opIds: Collection<String>): Boolean {
+        val pending = outbox().map { it.optString("opId") }.toSet()
+        return pending.containsAll(opIds)
+    }
+
+    /** Takes back operations that have not been sent yet. */
+    @Synchronized
+    fun remove(opIds: Collection<String>) {
+        val a = JSONArray(prefs.getString("outbox", "[]"))
+        val rest = JSONArray()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            if (o.optString("opId") !in opIds) rest.put(o)
+        }
+        prefs.edit().putString("outbox", rest.toString()).commit()
+    }
+
     @Synchronized
     fun clear() {
         prefs.edit().clear().commit()

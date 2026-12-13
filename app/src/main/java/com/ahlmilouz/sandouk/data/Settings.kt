@@ -12,6 +12,8 @@ data class FundSettings(
     val defaultFee: Long = 0,
     /** First month the fund tracks contributions from (yyyyMM). */
     val startPeriod: Int = currentPeriod(),
+    /** First month of the fiscal year: 3 = March, so "26-27" runs from March 2026 to February 2027. */
+    val fyStart: Int = 3,
 )
 
 class SettingsStore(context: Context) {
@@ -28,6 +30,7 @@ class SettingsStore(context: Context) {
             currency = prefs.getString("currency", null) ?: d.currency,
             defaultFee = prefs.getLong("defaultFee", d.defaultFee),
             startPeriod = prefs.getInt("startPeriod", d.startPeriod),
+            fyStart = prefs.getInt("fyStart", d.fyStart),
         )
     }
 
@@ -37,6 +40,7 @@ class SettingsStore(context: Context) {
             .putString("currency", s.currency)
             .putLong("defaultFee", s.defaultFee)
             .putInt("startPeriod", s.startPeriod)
+            .putInt("fyStart", s.fyStart)
             .apply()
         _state.value = s
     }

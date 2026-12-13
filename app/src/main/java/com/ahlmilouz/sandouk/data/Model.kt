@@ -15,6 +15,8 @@ data class Member(
     val active: Boolean = true,
     val joinedEpochDay: Long = todayEpochDay(),
     val notes: String = "",
+    /** Fee history, "from:fee;from:fee" (from = yyyyMM, 0 = from the start). Empty = monthlyFee always. */
+    val fees: String = "",
 )
 
 enum class TxType(val label: String) {

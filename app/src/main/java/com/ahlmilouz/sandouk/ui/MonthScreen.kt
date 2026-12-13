@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,55 +12,72 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.ahlmilouz.sandouk.data.TxType
-import com.ahlmilouz.sandouk.data.Txn
-import com.ahlmilouz.sandouk.util.Fmt
+import androidx.navigation.NavController
 import com.ahlmilouz.sandouk.util.currentPeriod
-import com.ahlmilouz.sandouk.util.todayEpochDay
 
-/** Month view: who paid, who did not, with one-tap recording. */
+/** Month view: who paid, who did not, with reminders and one tap to record a payment. */
 @Composable
-fun MonthScreen(state: FundState, vm: FundViewModel) {
+fun MonthScreen(state: FundState, nav: NavController) {
+    val context = LocalContext.current
     var period by rememberSaveable { mutableIntStateOf(currentPeriod()) }
-    var payFor by remember { mutableStateOf<MonthRow?>(null) }
-    var detailsFor by remember { mutableStateOf<MonthRow?>(null) }
     val summary = state.monthSummary(period)
 
-    AppScaffold(title = "الاشتراكات الشهرية") { pad ->
+    AppScaffold(
+        title = "الاشتراكات الشهرية",
+        actions = {
+            IconButton(onClick = { shareText(context, state.unpaidListText(period)) }) {
+                Icon(Icons.Filled.Share, contentDescription = "مشاركة القائمة")
+            }
+        },
+        fab = {
+            if (state.members.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    onClick = { nav.navigate(payRoute()) },
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("تسجيل دفعة") },
+                )
+            }
+        },
+    ) { pad ->
         LazyColumn(
             Modifier.padding(pad).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         PeriodSelector(period, { period = it }, Modifier.fillMaxWidth())
+                        Text(
+                            "السنة المالية ${state.fyLabel(state.fyOf(period))}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        )
+                        Spacer(Modifier.height(6.dp))
                         Text("المحصّل: ${state.money(summary.collected)} من ${state.money(summary.expected)}")
                         Spacer(Modifier.height(6.dp))
                         val progress = if (summary.expected > 0) {
@@ -76,21 +94,18 @@ fun MonthScreen(state: FundState, vm: FundViewModel) {
             }
             if (summary.rows.isEmpty()) {
                 item {
-                    EmptyHint("لا يوجد أعضاء مطالَبون باشتراك في هذا الشهر.\nحدد «الاشتراك الشهري» لكل عضو، وتأكد من «شهر بداية الصندوق» في الإعدادات.")
+                    EmptyHint("لا يوجد أعضاء مطالَبون باشتراك في هذا الشهر.")
                 }
             }
             items(summary.rows, key = { it.member.id }) { row ->
-                Card(
-                    Modifier.fillMaxWidth().clickable {
-                        if (row.paid > 0 || row.exempt) detailsFor = row else payFor = row
-                    }
-                ) {
+                Card(Modifier.fillMaxWidth().clickable { nav.navigate("member/${row.member.id}") }) {
                     ListItem(
+                        leadingContent = { Avatar(row.member.name) },
                         headlineContent = { Text(row.member.name) },
                         supportingContent = {
                             Text(
                                 when {
-                                    row.exempt -> "معفى هذا الشهر"
+                                    row.exempt -> "معفى (قبل الانتساب)"
                                     row.due > 0 -> "مدفوع ${state.money(row.paid)} من ${state.money(row.due)}"
                                     else -> "مدفوع ${state.money(row.paid)}"
                                 }
@@ -100,7 +115,12 @@ fun MonthScreen(state: FundState, vm: FundViewModel) {
                             if (row.isPaid) {
                                 Icon(Icons.Filled.CheckCircle, contentDescription = "مدفوع", tint = IncomeColor)
                             } else {
-                                FilledTonalButton(onClick = { payFor = row }) { Text("تسجيل") }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { sendTo(context, row.member.phone, state.remindText(row.member)) }) {
+                                        Icon(Icons.Filled.Notifications, contentDescription = "تذكير", tint = WarnColor)
+                                    }
+                                    FilledTonalButton(onClick = { nav.navigate(payRoute(row.member.id, period)) }) { Text("تسجيل") }
+                                }
                             }
                         },
                     )
@@ -108,110 +128,4 @@ fun MonthScreen(state: FundState, vm: FundViewModel) {
             }
         }
     }
-
-    payFor?.let { row ->
-        QuickPayDialog(
-            state = state,
-            row = row,
-            period = period,
-            onDismiss = { payFor = null },
-            onExempt = {
-                vm.saveTxn(
-                    Txn(
-                        type = TxType.EXEMPTION,
-                        amount = 0,
-                        epochDay = todayEpochDay(),
-                        memberId = row.member.id,
-                        period = period,
-                    )
-                )
-                payFor = null
-            },
-            onPay = { amount ->
-                vm.saveTxn(
-                    Txn(
-                        type = TxType.CONTRIBUTION,
-                        amount = amount,
-                        epochDay = todayEpochDay(),
-                        memberId = row.member.id,
-                        period = period,
-                    )
-                )
-                payFor = null
-            },
-        )
-    }
-
-    detailsFor?.let { row ->
-        val payments = state.txns.filter {
-            it.type.isMonthly && it.memberId == row.member.id && it.period == period
-        }
-        AlertDialog(
-            onDismissRequest = { detailsFor = null },
-            title = { Text("${row.member.name} — ${Fmt.period(period)}") },
-            text = {
-                Column {
-                    payments.forEach { t ->
-                        ListItem(
-                            headlineContent = {
-                                Text(if (t.type == TxType.EXEMPTION) "إعفاء" else state.money(t.amount))
-                            },
-                            supportingContent = { Text(Fmt.date(t.epochDay) + if (t.note.isNotBlank()) " • ${t.note}" else "") },
-                            trailingContent = {
-                                IconButton(onClick = { vm.deleteTxn(t); detailsFor = null }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "حذف")
-                                }
-                            },
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (!row.isPaid) {
-                    TextButton(onClick = { payFor = row; detailsFor = null }) { Text("إضافة دفعة") }
-                }
-            },
-            dismissButton = { TextButton(onClick = { detailsFor = null }) { Text("إغلاق") } },
-        )
-    }
-}
-
-@Composable
-private fun QuickPayDialog(
-    state: FundState,
-    row: MonthRow,
-    period: Int,
-    onDismiss: () -> Unit,
-    onExempt: () -> Unit,
-    onPay: (Long) -> Unit,
-) {
-    val remaining = (row.due - row.paid).coerceAtLeast(0)
-    var amount by remember { mutableStateOf(if (remaining > 0) remaining.toString() else "") }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("تسجيل اشتراك") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${row.member.name} — عن شهر ${Fmt.period(period)}")
-                OutlinedTextField(
-                    amount, { amount = it },
-                    label = { Text("المبلغ (${state.settings.currency})") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (row.paid == 0L) {
-                    TextButton(onClick = onExempt) { Text("إعفاؤه من هذا الشهر") }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val v = amount.toAmount()
-                if (v == null || v <= 0) error = "أدخل مبلغاً صحيحاً" else onPay(v)
-            }) { Text("حفظ") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
-    )
 }

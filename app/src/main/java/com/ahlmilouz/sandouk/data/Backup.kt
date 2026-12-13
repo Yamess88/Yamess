@@ -19,6 +19,7 @@ object Backup {
         put("currency", s.currency)
         put("defaultFee", s.defaultFee)
         put("startPeriod", s.startPeriod)
+        put("fyStart", s.fyStart)
     }
 
     fun memberJson(m: Member): JSONObject = JSONObject().apply {
@@ -29,6 +30,10 @@ object Backup {
         put("active", m.active)
         put("joinedEpochDay", m.joinedEpochDay)
         put("notes", m.notes)
+        // Sent only once the history is known (it comes from the sheet); without it the sheet keeps its own.
+        if (m.fees.isNotBlank()) {
+            put("fees", JSONArray().also { a -> m.feeSteps.forEach { a.put(JSONArray().put(it.from).put(it.fee)) } })
+        }
     }
 
     fun txnJson(t: Txn): JSONObject = JSONObject().apply {
@@ -66,6 +71,7 @@ object Backup {
             currency = s.optString("currency", defaults.currency),
             defaultFee = s.optLong("defaultFee", 0),
             startPeriod = s.optInt("startPeriod", defaults.startPeriod),
+            fyStart = s.optInt("fyStart", defaults.fyStart).coerceIn(1, 12),
         )
         val ma = root.getJSONArray("members")
         val members = (0 until ma.length()).map { i ->
@@ -78,6 +84,15 @@ object Backup {
                 active = o.optBoolean("active", true),
                 joinedEpochDay = o.getLong("joinedEpochDay"),
                 notes = o.optString("notes"),
+                fees = o.optJSONArray("fees")?.let { fa ->
+                    Fees.format(
+                        Fees.norm(
+                            (0 until fa.length()).mapNotNull { j ->
+                                fa.optJSONArray(j)?.let { x -> FeeStep(x.optInt(0), x.optLong(1)) }
+                            }
+                        )
+                    )
+                } ?: "",
             )
         }
         val ta = root.getJSONArray("transactions")

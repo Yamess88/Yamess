@@ -1245,7 +1245,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v12 • ' + navigator.userAgent);
+  line('app v13 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -1316,8 +1316,12 @@ function monthsText(list) {
 
 function remindText(M, m) {
   const st = M.stats(m);
+  // the current month too, when it is not paid yet
+  const cur = curPeriod();
+  const left = Math.max(0, M.due(m, cur) - M.paidFor(m.id, cur));
+  const months = left > 0 ? st.unpaid.concat([cur]) : st.unpaid;
   return 'السلام عليكم ' + m.name + '\nتذكير ودي من ' + M.st.fundName + ':\n' +
-    'الاشتراكات غير المسددة: ' + monthsText(st.unpaid) + '\nالمجموع: ' + money(st.arrears) + '\nجزاكم الله خيرا';
+    'الاشتراكات غير المسددة: ' + monthsText(months) + '\nالمجموع: ' + money(st.arrears + left) + '\nجزاكم الله خيرا';
 }
 
 function receiptText(M, m, amount, parts, epochDay) {

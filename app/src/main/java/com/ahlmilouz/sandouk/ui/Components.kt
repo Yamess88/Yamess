@@ -78,9 +78,16 @@ fun AppScaffold(
 }
 
 @Composable
-fun StatCard(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
-    Card(modifier) {
-        Column(Modifier.padding(12.dp)) {
+fun StatCard(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    sub: String? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    Card(if (onClick != null) modifier.clickable(onClick = onClick) else modifier) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Text(label, style = MaterialTheme.typography.labelMedium)
             Text(
                 value,
@@ -88,6 +95,9 @@ fun StatCard(label: String, value: String, color: Color, modifier: Modifier = Mo
                 fontWeight = FontWeight.Bold,
                 color = color,
             )
+            if (!sub.isNullOrBlank()) {
+                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
