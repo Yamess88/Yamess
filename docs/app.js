@@ -55,6 +55,9 @@ function periodOfDay(ed) {
   return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1;
 }
 const curPeriod = () => periodOfDay(todayDay());
+// the fund's fiscal year starts in March since March 2024; before that it started in May
+const FY_SWITCH = 202403;
+const OLD_FY_START = 5;
 const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 /** «الجمعة 11 ديسمبر 2026» */
 function longDate(ed) {
@@ -151,13 +154,15 @@ function model() {
     fee: feeAt,
   };
 
-  // fiscal years: "26-27" runs from March 2026 to February 2027
-  M.fyOf = (p) => (p % 100 >= fyStart ? Math.floor(p / 100) : Math.floor(p / 100) - 1);
-  M.fyMonths = (y) => { const out = []; for (let p = y * 100 + fyStart, i = 0; i < 12; i++, p = nextP(p)) out.push(p); return out; };
+  // fiscal years: "26-27" runs from March 2026 to February 2027. Before March 2024 the fund's
+  // years started in May ("2022-2023" = May 2022 – April 2023), so "23-24" ends in February 2024.
+  const fyFirst = (y) => (y * 100 + fyStart >= FY_SWITCH ? y * 100 + fyStart : y * 100 + OLD_FY_START);
+  M.fyOf = (p) => { const y = Math.floor(p / 100); return p >= fyFirst(y) ? y : y - 1; };
+  M.fyMonths = (y) => { const out = []; for (let p = fyFirst(y), end = fyFirst(y + 1); p < end; p = nextP(p)) out.push(p); return out; };
   M.fyLabel = (y) => pad(y % 100) + '-' + pad((y + 1) % 100);
   M.fyNow = M.fyOf(curPeriod());
   const dayOfP = (p) => Math.round(Date.UTC(Math.floor(p / 100), (p % 100) - 1, 1) / DAY);
-  M.fyDays = (y) => [dayOfP(y * 100 + fyStart), dayOfP((y + 1) * 100 + fyStart)];
+  M.fyDays = (y) => [dayOfP(fyFirst(y)), dayOfP(fyFirst(y + 1))];
   const years = new Set([M.fyNow, M.fyOf(st.startPeriod)]);
   txns.forEach((t) => years.add(t.period ? M.fyOf(t.period) : M.fyOf(periodOfDay(t.epochDay))));
   M.years = [...years].filter((y) => y >= Math.min(M.fyNow, ...years) && y <= M.fyNow + 1).sort((a, b) => a - b);
@@ -200,14 +205,25 @@ function model() {
     }
     return out;
   };
+  // Like the manager's sheet, a year is settled as a whole: what was paid for any month of a
+  // fiscal year covers that year's months already over, oldest first (600 in February makes up
+  // for 400 in January). Months left uncovered are the unpaid ones.
   M.stats = (m) => {
     const unpaid = [];
     let arrears = 0;
     const end = prevP(curPeriod());
-    for (let p = M.start(m); p <= end; p = nextP(p)) {
-      const due = M.due(m, p);
-      const pd = M.paidFor(m.id, p);
-      if (due > pd) { unpaid.push(p); arrears += due - pd; }
+    const s0 = M.start(m);
+    for (let y = M.fyOf(s0); s0 <= end && y <= M.fyOf(end); y++) {
+      const months = M.fyMonths(y);
+      let pool = months.reduce((a, p) => a + M.paidFor(m.id, p), 0);
+      months.forEach((p) => {
+        if (p < s0 || p > end) return;
+        const due = M.due(m, p);
+        if (!due) return;
+        const x = Math.min(pool, due);
+        pool -= x;
+        if (x < due) { unpaid.push(p); arrears += due - x; }
+      });
     }
     const payments = txns.filter((t) => t.memberId === m.id && isIncome(t));
     return { unpaid, arrears, payments, total: payments.reduce((a, t) => a + t.amount, 0) };
@@ -241,7 +257,7 @@ function model() {
   M.year = (y) => {
     const months = M.fyMonths(y);
     const [d0, d1] = M.fyDays(y);
-    const first = months[0], last = months[11];
+    const first = months[0], last = months[months.length - 1];
     const r = { y, label: M.fyLabel(y), months, opening: 0, contrib: 0, donations: 0, expenses: 0, ahead: 0, list: [] };
     txns.forEach((t) => {
       if (t.type === 'CONTRIBUTION') {
@@ -772,7 +788,7 @@ function yearSwitch(M, y, screen) {
   return `<div class="yearbar">
     ${prev !== null ? `<a class="iconbtn" href="#/${screen}?y=${prev}" aria-label="السنة السابقة">${ICON.next}</a>` : '<span class="iconbtn"></span>'}
     <div class="center"><div class="year">السنة المالية ${esc(M.fyLabel(y))}${y === M.fyNow ? ' <span class="pill">الحالية</span>' : ''}</div>
-      <div class="muted">${esc(fmtP(months[0]))} – ${esc(fmtP(months[11]))}</div></div>
+      <div class="muted">${esc(fmtP(months[0]))} – ${esc(fmtP(months[months.length - 1]))}</div></div>
     ${next !== null ? `<a class="iconbtn" href="#/${screen}?y=${next}" aria-label="السنة التالية">${ICON.prev}</a>` : '<span class="iconbtn"></span>'}
   </div>`;
 }
@@ -1362,7 +1378,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v17 • ' + navigator.userAgent);
+  line('app v18 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }

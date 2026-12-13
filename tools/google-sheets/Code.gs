@@ -556,14 +556,25 @@ function buildReport_(db) {
   });
   const opening = balance - yearContrib - yearDon + yearExp;
 
-  function owed(m, from, to) {
-    let sum = 0;
-    if (!m.active) return 0;
-    const start = Math.max(s.startPeriod, periodOfDay_(m.joinedEpochDay), from);
-    for (let p = start; p <= to; p = nextPeriod_(p)) {
-      if (exempt[m.id + ':' + p]) continue;
-      sum += Math.max(0, feeAt_(m, p) - (paid[m.id + ':' + p] || 0));
+  // Like the manager's sheet (and the apps), a fiscal year is settled as a whole: the fees of its
+  // months already over, less everything paid for any of its months. Years run from March here:
+  // dues are only counted from startPeriod (March 2024), when the March year began.
+  function yearOwed(m, y0) {
+    const start = Math.max(s.startPeriod, periodOfDay_(m.joinedEpochDay));
+    let due = 0, got = 0;
+    for (let p = y0 * 100 + s.fyStart, i = 0; i < 12; i++, p = nextPeriod_(p)) {
+      got += paid[m.id + ':' + p] || 0;
+      if (p < start || p > prevP || exempt[m.id + ':' + p]) continue;
+      due += feeAt_(m, p);
     }
+    return Math.max(0, due - got);
+  }
+  function owed(m, onlyThisYear) {
+    if (!m.active) return 0;
+    const start = Math.max(s.startPeriod, periodOfDay_(m.joinedEpochDay));
+    const y1 = (start % 100) >= s.fyStart ? Math.floor(start / 100) : Math.floor(start / 100) - 1;
+    let sum = 0;
+    for (let y = onlyThisYear ? fyYear : y1; y <= fyYear; y++) sum += yearOwed(m, y);
     return sum;
   }
 
@@ -580,8 +591,8 @@ function buildReport_(db) {
       return exempt[m.id + ':' + p] ? 'معفى' : '';
     });
     if (!m.active && !rowSum) return;
-    const yo = owed(m, first, Math.min(prevP, last));
-    const to = owed(m, 0, prevP);
+    const yo = owed(m, true);
+    const to = owed(m, false);
     totalYearOwed += yo;
     totalOwed += to;
     body.push([m.name].concat(cells).concat([rowSum, yo, to]));

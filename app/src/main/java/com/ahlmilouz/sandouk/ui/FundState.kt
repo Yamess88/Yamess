@@ -69,6 +69,10 @@ data class Overall(val from: Int, val to: Int, val expected: Long, val collected
         }
 }
 
+/** The fund's fiscal year starts in March since March 2024; before that it started in May. */
+const val FY_SWITCH = 202403
+const val OLD_FY_START = 5
+
 data class PayPart(val period: Int, val amount: Long, val full: Boolean)
 
 data class FundState(
@@ -122,12 +126,23 @@ data class FundState(
 
     val fyStart: Int get() = settings.fyStart.coerceIn(1, 12)
 
-    fun fyOf(p: Int): Int = if (p % 100 >= fyStart) p / 100 else p / 100 - 1
+    /**
+     * First month of fiscal year [y]. The fund's years start in March since March 2024; before
+     * that they started in May ("2022-2023" = May 2022 – April 2023), so "23-24" ends in February 2024.
+     */
+    private fun fyFirst(y: Int): Int =
+        if (y * 100 + fyStart >= FY_SWITCH) y * 100 + fyStart else y * 100 + OLD_FY_START
+
+    fun fyOf(p: Int): Int {
+        val y = p / 100
+        return if (p >= fyFirst(y)) y else y - 1
+    }
 
     fun fyMonths(y: Int): List<Int> {
         val out = ArrayList<Int>(12)
-        var p = y * 100 + fyStart
-        repeat(12) { out += p; p = p.nextPeriod() }
+        var p = fyFirst(y)
+        val end = fyFirst(y + 1)
+        while (p < end) { out += p; p = p.nextPeriod() }
         return out
     }
 
@@ -221,16 +236,26 @@ data class FundState(
 
     fun stats(m: Member): MemberStats = statsCache.getOrPut(m.id) {
         val payments = txns.filter { it.memberId == m.id && it.type.isIncome }
-        // Like the fund's spreadsheet: a month is overdue once it is over.
+        // Like the fund's spreadsheet: a month is overdue once it is over, and a year is settled as
+        // a whole: what was paid for any month of a fiscal year covers that year's months already
+        // over, oldest first (600 in February makes up for 400 in January).
         val unpaid = mutableListOf<Int>()
         var arrears = 0L
         val end = currentPeriod().prevPeriod()
-        var p = memberStart(m)
-        while (p <= end) {
-            val due = dueFor(m, p)
-            val paid = paidFor(m.id, p)
-            if (due > paid) { unpaid += p; arrears += due - paid }
-            p = p.nextPeriod()
+        val s0 = memberStart(m)
+        if (s0 <= end) {
+            for (y in fyOf(s0)..fyOf(end)) {
+                val months = fyMonths(y)
+                var pool = months.sumOf { paidFor(m.id, it) }
+                months.forEach { p ->
+                    if (p < s0 || p > end) return@forEach
+                    val due = dueFor(m, p)
+                    if (due <= 0) return@forEach
+                    val x = minOf(pool, due)
+                    pool -= x
+                    if (x < due) { unpaid += p; arrears += due - x }
+                }
+            }
         }
         MemberStats(m, payments.sumOf { it.amount }, unpaid, arrears, payments)
     }
