@@ -1560,6 +1560,13 @@ function sheet_(name, headers) {
     sh.setRightToLeft(true);
     sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#c8e6c9');
     sh.setFrozenRows(1);
+  } else {
+    // a sheet made by an older script: add the headers of new columns
+    const top = sh.getRange(1, 1, 1, headers.length).getValues()[0];
+    if (top.some(function (v, i) { return v === '' && headers[i]; })) {
+      sh.getRange(1, 1, 1, headers.length).setValues([headers.map(function (h, i) { return top[i] === '' ? h : top[i]; })])
+        .setFontWeight('bold').setBackground('#c8e6c9');
+    }
   }
   return sh;
 }
