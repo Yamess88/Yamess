@@ -745,7 +745,7 @@ function parseGrid_(sh, y0, tz) {
   if (hr < 0) return null;
   const g = {
     sheet: sh, title: sh.getName(), y0: y0, values: values, hr: hr, nc: nc,
-    months: [], colOf: {}, rows: [], byName: {}, feeCol: -1, lastRow: -1, totalRow: -1,
+    months: [], colOf: {}, rows: [], byName: {}, feeCol: -1, sumCol: -1, lastRow: -1, totalRow: -1,
   };
   let year = y0, prev = null;
   for (let c = nc - 1; c >= 0; c--) {
@@ -759,6 +759,9 @@ function parseGrid_(sh, y0, tz) {
   if (!g.months.length) return null;
   for (let c = nc + 1; c < values[hr].length; c++) {
     if (norm_(values[hr][c]).indexOf('مستحقات') === 0) { g.feeCol = c; break; }
+  }
+  for (let c = nc + 1; c < values[hr].length; c++) {
+    if (norm_(values[hr][c]).indexOf('إجمالي المستحقات') === 0) { g.sumCol = c; break; }
   }
   for (let r = hr + 1; r < values.length; r++) {
     const name = norm_(values[r][nc]);
@@ -1486,6 +1489,13 @@ function addYearSheet_(st) {
           f2 = f2.replace(new RegExp("('" + esc(src.title) + "'!\\$?[A-Z]+\\$?)(\\d+)(:\\$?[A-Z]+\\$?)(\\d+)", 'g'),
             function (all, a, r1, b) { return a + firstRow + b + lastRow; });
         }
+        if (c === src.sumCol && src.feeCol >= 0 && src.sumCol >= 0) {
+          // the total of all years: this year's arrears + the TOTAL of the year just ended
+          // (that one already holds every year before it), not only its own year
+          const from = colLetter_(src.feeCol + 1), to = colLetter_(src.sumCol + 1);
+          f2 = f2.replace(new RegExp("('" + esc(src.title) + "'!\\$?)" + from + "(\\$?\\d+:\\$?)" + from + "(\\$?\\d+)", 'g'),
+            '$1' + to + '$2' + to + '$3');
+        }
         if (f2 !== f) sh.getRange(r + 1, c + 1).setFormula(f2);
       }
     }
@@ -1615,6 +1625,12 @@ function num_(v) {
 function isNo_(v) {
   const s = norm_(v).toLowerCase();
   return v === false || s === 'لا' || s === 'false' || s === 'no' || s === '0' || s === 'موقوف';
+}
+
+function colLetter_(n) {
+  let s = '';
+  for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s;
+  return s;
 }
 
 function pad_(n) {
