@@ -133,7 +133,7 @@ fun TransactionsScreen(state: FundState, nav: NavController) {
 
 /**
  * Adds an expense or a donation, or edits any transaction.
- * New payments go through «تسجيل دفعة»; exemptions are only for the months before a member joined.
+ * New payments go through «استلام اشتراك»; exemptions are only for the months before a member joined.
  */
 @Composable
 fun TxnEditorScreen(

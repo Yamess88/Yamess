@@ -59,6 +59,16 @@ data class YearSummary(
 }
 
 /** One month of a payment: how much goes to it, and whether that completes it. */
+/** Every contribution due since dues are counted, up to last month, and how much of it came in. */
+data class Overall(val from: Int, val to: Int, val expected: Long, val collected: Long) {
+    val pct: Int
+        get() {
+            if (expected <= 0) return 0
+            val p = Math.round(collected * 100.0 / expected).toInt()
+            return if (collected < expected) minOf(p, 99) else p // never «100%» while something is still owed
+        }
+}
+
 data class PayPart(val period: Int, val amount: Long, val full: Boolean)
 
 data class FundState(
@@ -226,6 +236,20 @@ data class FundState(
     }
 
     val totalArrears: Long by lazy { members.filter { it.active }.sumOf { stats(it).arrears } }
+
+    val overall: Overall by lazy {
+        val to = currentPeriod().prevPeriod()
+        var expected = 0L
+        members.forEach { m ->
+            var p = memberStart(m)
+            while (p <= to) { expected += dueFor(m, p); p = p.nextPeriod() }
+        }
+        Overall(settings.startPeriod, to, expected, maxOf(0L, expected - totalArrears))
+    }
+
+    /** Active members who owe something, the biggest amount first. */
+    fun lateList(): List<MemberStats> = members.filter { it.active }.map { stats(it) }.filter { it.arrears > 0 }
+        .sortedWith(compareByDescending<MemberStats> { it.arrears }.thenBy(arabic) { it.member.name })
 
     fun monthSummary(period: Int): MonthSummary {
         val rows = members.mapNotNull { m ->

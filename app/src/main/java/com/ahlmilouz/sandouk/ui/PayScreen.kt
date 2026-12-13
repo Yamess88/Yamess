@@ -230,7 +230,7 @@ private fun PickMember(state: FundState, nav: NavController) {
     var query by rememberSaveable { mutableStateOf("") }
     val q = query.trim()
     val list = state.members.filter { it.active && (q.isEmpty() || it.name.contains(q, ignoreCase = true)) }
-    AppScaffold(title = "تسجيل دفعة", onBack = { nav.popBackStack() }) { pad ->
+    AppScaffold(title = "استلام اشتراك", onBack = { nav.popBackStack() }) { pad ->
         LazyColumn(
             Modifier.padding(pad).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),

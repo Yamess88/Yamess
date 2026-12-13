@@ -268,6 +268,18 @@ function model() {
     return r;
   };
   M.totalArrears = members.filter((m) => m.active).reduce((a, m) => a + M.stats(m).arrears, 0);
+  // every contribution due since dues are counted (startPeriod) up to last month, and how much of it came in
+  M.overall = (() => {
+    const from = st.startPeriod, to = prevP(curPeriod());
+    let expected = 0;
+    members.forEach((m) => { for (let p = M.start(m); p <= to; p = nextP(p)) expected += M.due(m, p); });
+    const collected = Math.max(0, expected - M.totalArrears);
+    let pct = expected ? Math.round((collected * 100) / expected) : 0;
+    if (collected < expected) pct = Math.min(pct, 99); // never «100%» while something is still owed
+    return { from, to, expected, collected, pct };
+  })();
+  M.lateList = () => members.filter((m) => m.active).map((m) => ({ m, st: M.stats(m) })).filter((x) => x.st.arrears > 0)
+    .sort((a, b) => b.st.arrears - a.st.arrears || a.m.name.localeCompare(b.m.name, 'ar'));
   return M;
 }
 
@@ -855,16 +867,16 @@ const SCREENS = {
     const y = yearParam(M, r);
     const Y = M.year(y);
     const isNow = y === M.fyNow;
-    const p = curPeriod();
-    const mo = M.month(p);
-    const pct = mo.expected ? Math.min(100, Math.round((mo.collected * 100) / mo.expected)) : 0;
-    const recent = Y.list.slice(0, 6);
+    const O = M.overall;
+    const late = isNow ? M.lateList() : [];
+    // contributions and exemptions stay on the members' pages: only expenses and donations here
+    const recent = Y.list.filter((t) => t.type === 'EXPENSE' || t.type === 'DONATION').slice(0, 6);
     return {
       title: M.st.fundName,
       actions: `<button class="iconbtn" data-act="sync" aria-label="مزامنة">${ICON.sync}</button>
         <button class="iconbtn" data-act="share" aria-label="مشاركة التقرير">${ICON.share}</button>
         <a class="iconbtn" href="#/settings" aria-label="الإعدادات">${ICON.gear}</a>`,
-      fab: isNow ? `<a class="fab" href="#/pay">${ICON.plus} تسجيل دفعة</a>` : '',
+      fab: isNow ? `<a class="fab" href="#/pay">${ICON.plus} استلام اشتراك</a>` : '',
       body: `${installHint()}
         ${yearSwitch(M, y, 'home')}
         <div class="hero">
@@ -881,20 +893,19 @@ const SCREENS = {
           ${statCard('التبرعات', Y.donations, 'income', ICON.gift, '#/expenses?y=' + y)}
         </div>
         ${collectChart(M, y)}
-        ${isNow ? `<a class="card month-card" href="#/month">
-          <div class="row-between"><b>اشتراكات ${esc(fmtP(p))}</b><span class="pill">${pct}%</span></div>
-          <div class="progress"><div style="width:${pct}%"></div></div>
-          <div class="muted">المحصّل ${esc(money(mo.collected))} من ${esc(money(mo.expected))} • دفع ${mo.paidCount} من ${mo.rows.length}</div>
-        </a>
-        ${mo.unpaid.length ? `<h2>لم يدفعوا هذا الشهر <span class="count">${mo.unpaid.length}</span></h2><div class="list">
-          ${mo.unpaid.slice(0, 8).map((x) => `<div class="item">${avatar(x.m.name)}<div class="grow"><div class="title">${esc(x.m.name)}</div>
-            ${((ar) => (ar ? `<div class="sub"><b class="warn">متأخرات ${esc(money(ar))}</b></div>` : ''))(M.stats(x.m).arrears)}
-            <div class="sub wrap">${esc(MONTHS[(p % 100) - 1])}: ${esc(money(x.due - x.paid))} <span class="nowrap">(لم يُستحق بعد)</span></div></div>
+        ${isNow && O.expected ? `<a class="card month-card" href="#/month">
+          <div class="row-between"><b>إجمالي الاشتراكات منذ ${esc(fmtP(O.from))}</b><span class="pill">${O.pct}%</span></div>
+          <div class="progress"><div style="width:${O.pct}%"></div></div>
+          <div class="muted">المحصّل ${esc(money(O.collected))} من ${esc(money(O.expected))} • حتى نهاية ${esc(fmtP(O.to))}</div>
+        </a>` : ''}
+        ${late.length ? `<h2>عليهم متأخرات <span class="count">${late.length}</span></h2><div class="list">
+          ${late.slice(0, 8).map((x) => `<div class="item">${avatar(x.m.name)}<a class="grow" href="#/member/${x.m.id}"><div class="title">${esc(x.m.name)}</div>
+            <div class="sub"><b class="warn">${esc(money(x.st.arrears))}</b> • ${esc(monthsCount(x.st.unpaid.length))}</div></a>
             <button class="iconbtn soft" data-act="remind" data-id="${x.m.id}" aria-label="تذكير">${ICON.chat}</button>
             <a class="btn small light" href="#/pay?member=${x.m.id}">تسجيل</a></div>`).join('')}
-          ${mo.unpaid.length > 8 ? `<a class="item more" href="#/month">عرض الكل (${mo.unpaid.length}) ←</a>` : ''}
-        </div>` : ''}` : ''}
-        ${recent.length ? `<h2>عمليات السنة <a class="link" href="#/txns">الكل ←</a></h2><div class="list">${recent.map((t) => txnRow(M, t)).join('')}</div>` : ''}`,
+          ${late.length > 8 ? `<a class="item more" href="#/members?f=late">عرض الكل (${late.length}) ←</a>` : ''}
+        </div>` : ''}
+        ${recent.length ? `<h2>آخر المصاريف والتبرعات <a class="link" href="#/expenses?y=${y}">الكل ←</a></h2><div class="list">${recent.map((t) => txnRow(M, t)).join('')}</div>` : ''}`,
     };
   },
 
@@ -925,7 +936,7 @@ const SCREENS = {
     const m = mid ? M.member(mid) : null;
     if (!m) {
       return {
-        title: 'تسجيل دفعة',
+        title: 'استلام اشتراك',
         back: true,
         body: `<input class="search" type="search" placeholder="ابحث عن العضو" data-search>
           <div style="height:10px"></div>
@@ -1055,7 +1066,7 @@ const SCREENS = {
       back: true,
       actions: `<a class="iconbtn" href="#/member-edit?id=${m.id}" aria-label="تعديل">${ICON.edit}</a>
         <button class="iconbtn" data-act="delete-member" data-id="${m.id}" aria-label="حذف">${ICON.trash}</button>`,
-      fab: m.active ? `<a class="fab" href="#/pay?member=${m.id}">${ICON.plus} تسجيل دفعة</a>` : '',
+      fab: m.active ? `<a class="fab" href="#/pay?member=${m.id}">${ICON.plus} استلام اشتراك</a>` : '',
       body: `<div class="card profile">
           ${avatar(m.name, true)}
           <div class="grow">
@@ -1134,7 +1145,7 @@ const SCREENS = {
     return {
       title: 'الاشتراكات الشهرية',
       actions: `<button class="iconbtn" data-act="share-month" data-p="${p}" aria-label="مشاركة القائمة">${ICON.share}</button>`,
-      fab: `<a class="fab" href="#/pay">${ICON.plus} تسجيل دفعة</a>`,
+      fab: `<a class="fab" href="#/pay">${ICON.plus} استلام اشتراك</a>`,
       body: `<div class="card">
           <div class="period"><a class="iconbtn" href="#/month?p=${prevP(p)}" aria-label="الشهر السابق">${ICON.next}</a>
             <div class="center"><b>${esc(fmtP(p))}</b><div class="muted">السنة المالية ${esc(M.fyLabel(M.fyOf(p)))}</div></div>
@@ -1182,7 +1193,7 @@ const SCREENS = {
     const id = Number(r.q.get('id') || 0);
     const t = id ? M.txns.find((x) => x.id === id) : null;
     if (id && !t) return { title: 'العملية', back: true, body: '<div class="card">هذه العملية غير موجودة</div>' };
-    // new entries from here are expenses and donations; payments go through «تسجيل دفعة»
+    // new entries from here are expenses and donations; payments go through «استلام اشتراك»
     const type = t ? t.type : (r.q.get('type') === 'DONATION' ? 'DONATION' : 'EXPENSE');
     if (t && t.type === 'EXEMPTION') {
       return {
@@ -1351,7 +1362,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v16 • ' + navigator.userAgent);
+  line('app v17 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -1418,6 +1429,11 @@ function sendTo(phone, text) {
 function monthsText(list) {
   if (list.length <= 6) return list.map(fmtP).join('، ');
   return 'من ' + fmtP(list[0]) + ' إلى ' + fmtP(list[list.length - 1]) + ' (' + list.length + ' شهراً)';
+}
+
+/** «شهر واحد»، «شهران»، «5 أشهر»، «14 شهراً» */
+function monthsCount(n) {
+  return n === 1 ? 'شهر واحد' : n === 2 ? 'شهران' : n <= 10 ? n + ' أشهر' : n + ' شهراً';
 }
 
 function remindText(M, m) {
@@ -1491,11 +1507,14 @@ function unpaidListText(M, p) {
 async function shareText(text) {
   if (navigator.share) {
     try { await navigator.share({ text }); } catch (e) { /* cancelled */ }
-  } else if (navigator.clipboard) {
+    return;
+  }
+  try {
     await navigator.clipboard.writeText(text);
-    alert('تم نسخ التقرير. الصقه في واتساب.');
-  } else {
-    prompt('انسخ التقرير:', text);
+    alert('تم نسخ النص. الصقه في واتساب.');
+  } catch (e) {
+    // no clipboard (or refused): show the text so it can be copied by hand
+    prompt('انسخ النص:', text);
   }
 }
 

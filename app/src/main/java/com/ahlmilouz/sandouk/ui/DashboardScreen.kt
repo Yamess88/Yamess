@@ -41,8 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.ahlmilouz.sandouk.data.TxType
 import com.ahlmilouz.sandouk.util.Fmt
-import com.ahlmilouz.sandouk.util.currentPeriod
 
 @Composable
 fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
@@ -52,8 +52,10 @@ fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
     val year = if (picked in state.years) picked else state.fyNow
     val y = state.year(year)
     val isNow = year == state.fyNow
-    val period = currentPeriod()
-    val month = state.monthSummary(period)
+    val overall = state.overall
+    val late = if (isNow) state.lateList() else emptyList()
+    // contributions and exemptions stay on the members' pages: only expenses and donations here
+    val recent = y.list.filter { it.type == TxType.EXPENSE || it.type == TxType.DONATION }.take(6)
 
     AppScaffold(
         title = state.settings.fundName,
@@ -75,7 +77,7 @@ fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                 ExtendedFloatingActionButton(
                     onClick = { nav.navigate(payRoute()) },
                     icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("تسجيل دفعة") },
+                    text = { Text("استلام اشتراك") },
                 )
             }
         },
@@ -149,23 +151,27 @@ fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                     nav.openTab("month")
                 }
             }
-            if (isNow) {
+            if (isNow && overall.expected > 0) {
                 item {
                     Card(Modifier.fillMaxWidth().clickable { nav.openTab("month") }) {
                         Column(Modifier.padding(16.dp)) {
-                            Text(
-                                "اشتراكات ${Fmt.period(period)}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "إجمالي الاشتراكات منذ ${Fmt.period(overall.from)}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("${overall.pct}%", fontWeight = FontWeight.Bold, color = IncomeColor)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { (overall.collected.toFloat() / overall.expected).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(Modifier.height(8.dp))
-                            val progress = if (month.expected > 0) {
-                                (month.collected.toFloat() / month.expected).coerceIn(0f, 1f)
-                            } else 0f
-                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(8.dp))
                             Text(
-                                "المحصّل ${state.money(month.collected)} من ${state.money(month.expected)} • دفع ${month.paidCount} من ${month.rows.size}",
+                                "المحصّل ${state.money(overall.collected)} من ${state.money(overall.expected)} • حتى نهاية ${Fmt.period(overall.to)}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -177,49 +183,48 @@ fun DashboardScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                     EmptyHint("ابدأ بإضافة الأعضاء من تبويب «الأعضاء»، ثم سجّل الاشتراكات والمصاريف.")
                 }
             }
-            if (isNow && month.unpaid.isNotEmpty()) {
-                item { SectionTitle("لم يدفعوا هذا الشهر (${month.unpaid.size})") }
-                items(month.unpaid.take(8), key = { "u" + it.member.id }) { row ->
+            if (late.isNotEmpty()) {
+                item { SectionTitle("عليهم متأخرات (${late.size})") }
+                items(late.take(8), key = { "l" + it.member.id }) { st ->
                     Card(Modifier.fillMaxWidth()) {
                         ListItem(
-                            modifier = Modifier.clickable { nav.navigate("member/${row.member.id}") },
-                            leadingContent = { Avatar(row.member.name) },
-                            headlineContent = { Text(row.member.name) },
+                            modifier = Modifier.clickable { nav.navigate("member/${st.member.id}") },
+                            leadingContent = { Avatar(st.member.name) },
+                            headlineContent = { Text(st.member.name) },
                             supportingContent = {
-                                // dues stop at last month; the running month is shown apart
-                                val arrears = state.stats(row.member).arrears
-                                Column {
-                                    if (arrears > 0) {
-                                        Text("متأخرات ${state.money(arrears)}", color = WarnColor, fontWeight = FontWeight.Bold)
-                                    }
-                                    Text("${Fmt.monthName(period)}: ${state.money(row.due - row.paid)} (لم\u00A0يُستحق\u00A0بعد)")
+                                Row {
+                                    Text(state.money(st.arrears), color = WarnColor, fontWeight = FontWeight.Bold)
+                                    Text(" • ${Fmt.monthsCount(st.unpaidPeriods.size)}")
                                 }
                             },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { sendTo(context, row.member.phone, state.remindText(row.member)) }) {
+                                    IconButton(onClick = { sendTo(context, st.member.phone, state.remindText(st.member)) }) {
                                         Icon(Icons.Filled.Notifications, contentDescription = "تذكير", tint = WarnColor)
                                     }
-                                    TextButton(onClick = { nav.navigate(payRoute(row.member.id)) }) { Text("تسجيل") }
+                                    TextButton(onClick = { nav.navigate(payRoute(st.member.id)) }) { Text("تسجيل") }
                                 }
                             },
                         )
                     }
                 }
-                if (month.unpaid.size > 8) {
+                if (late.size > 8) {
                     item {
-                        TextButton(onClick = { nav.openTab("month") }) { Text("عرض الكل (${month.unpaid.size}) ←") }
+                        TextButton(onClick = {
+                            MembersRequest.late = true
+                            nav.openTab("members")
+                        }) { Text("عرض الكل (${late.size}) ←") }
                     }
                 }
             }
-            if (y.list.isNotEmpty()) {
+            if (recent.isNotEmpty()) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { SectionTitle("عمليات السنة") }
-                        TextButton(onClick = { nav.navigate("txns") }) { Text("الكل ←") }
+                        Box(Modifier.weight(1f)) { SectionTitle("آخر المصاريف والتبرعات") }
+                        TextButton(onClick = { nav.openTab("expenses") }) { Text("الكل ←") }
                     }
                 }
-                items(y.list.take(6), key = { "t" + it.id }) { t ->
+                items(recent, key = { "t" + it.id }) { t ->
                     Card(Modifier.fillMaxWidth()) {
                         TxnRow(t, state) { nav.navigate(txnRoute(id = t.id)) }
                     }

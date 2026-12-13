@@ -65,7 +65,7 @@ fun MonthScreen(state: FundState, nav: NavController) {
                 ExtendedFloatingActionButton(
                     onClick = { nav.navigate(payRoute()) },
                     icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("تسجيل دفعة") },
+                    text = { Text("استلام اشتراك") },
                 )
             }
         },

@@ -328,6 +328,11 @@ object MonthRequest {
     var period by mutableIntStateOf(0)
 }
 
+/** Set before opening the members tab to show only the members who owe something. */
+object MembersRequest {
+    var late by mutableStateOf(false)
+}
+
 @Composable
 private fun BarColumn(label: String, top: String, fraction: Float, color: Color, faded: Boolean, now: Boolean, modifier: Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {

@@ -41,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,13 @@ private enum class MemberFilter(val label: String) { ALL("الكل"), LATE("عل
 fun MembersScreen(state: FundState, nav: NavController) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(MemberFilter.ALL) }
+    val askedLate = MembersRequest.late
+    LaunchedEffect(askedLate) {
+        if (askedLate) {
+            filter = MemberFilter.LATE
+            MembersRequest.late = false
+        }
+    }
     val rows = state.members.map { it to state.stats(it) }
     fun matches(f: MemberFilter, m: Member, st: MemberStats) = when (f) {
         MemberFilter.ALL -> true
@@ -211,7 +219,7 @@ fun MemberDetailScreen(state: FundState, vm: FundViewModel, nav: NavController, 
                 ExtendedFloatingActionButton(
                     onClick = { nav.navigate(payRoute(member.id)) },
                     icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("تسجيل دفعة") },
+                    text = { Text("استلام اشتراك") },
                 )
             }
         },

@@ -17,6 +17,14 @@ object Fmt {
     fun period(p: Int): String = "${months[(p % 100) - 1]} ${p / 100}"
     fun monthName(p: Int): String = months[(p % 100) - 1]
 
+    /** «شهر واحد»، «شهران»، «5 أشهر»، «14 شهراً» */
+    fun monthsCount(n: Int): String = when {
+        n == 1 -> "شهر واحد"
+        n == 2 -> "شهران"
+        n <= 10 -> "$n أشهر"
+        else -> "$n شهراً"
+    }
+
     private val weekdays = listOf("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
 
     /** «الجمعة 11 ديسمبر 2026» */
