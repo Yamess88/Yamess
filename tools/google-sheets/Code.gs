@@ -1,24 +1,38 @@
 /**
- * صندوق أهل ميلود — ربط تطبيق أندرويد بملف Google Sheets هذا.
+ * صندوق أهل ميلود — ربط التطبيق (أندرويد / آيفون) بملفين على Google Sheets:
  *
- * الجداول التي يديرها هذا السكربت (تُنشأ تلقائياً إن لم توجد):
- *   «الأعضاء»   سطر لكل عضو.
- *   «العمليات»  سطر لكل اشتراك / تبرع / مصروف / إعفاء.
- *   «الإعدادات» اسم الصندوق، العملة، ...
- *   «تقرير 26-27» (مثلاً) ورقة السنة الحالية بالشكل المعتاد، تُبنى تلقائياً. لا تعدّل فيها.
+ *   ملف المسيّر  «صندوق أهل ميلود»: يبقى على شكله المعتاد (ورقة لكل سنة: الأعضاء × الأشهر،
+ *                جدول المصاريف وجدول المتبرعين، والمعادلات). لا يضيف إليه السكربت أي ورقة.
+ *   ملف التطبيق  «صندوق أهل ميلود — بيانات التطبيق»: يُنشئه السكربت، وفيه «الأعضاء» و«العمليات»
+ *                و«الإعدادات» وتقرير السنة.
  *
- * يمكن التعديل يدوياً في «العمليات» و«الأعضاء»: أضف سطراً واترك عمود «المعرف» فارغاً.
- * التطبيق يأخذ التعديلات في المزامنة التالية.
+ * الملفان متزامنان في الاتجاهين: أي تعديل في أحدهما (من التطبيق أو باليد) يظهر في الآخر
+ * خلال ثوانٍ (عند التعديل) أو 5 دقائق على الأكثر. إذا عُدِّل نفس الشيء في الملفين بين مزامنتين،
+ * يُعتمد ملف المسيّر.
+ *
+ * التركيب: الصق هذا الكود، احفظ، شغّل setup مرة واحدة، ثم انشر (Deploy).
  */
 
 // رمز الربط: نفس الرمز الذي تكتبه في إعدادات التطبيق. غيّره إلى رمز خاص بك.
 const KEY = 'CHANGE_ME';
-// معرّف ملف «صندوق أهل ميلود» (من رابطه: docs.google.com/spreadsheets/d/<المعرّف>/edit).
-// يسمح للسكربت بالعمل حتى لو أُنشئ خارج الملف.
+// معرّف ملف المسيّر «صندوق أهل ميلود» (من رابطه: docs.google.com/spreadsheets/d/<المعرّف>/edit).
 const SHEET_ID = '';
 
+const APP_FILE_NAME = 'صندوق أهل ميلود — بيانات التطبيق';
+let APP_BOOK_ = null;
+
+/** The app file (members / transactions / settings tables). */
 function ss_() {
-  return SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(SHEET_ID);
+  if (APP_BOOK_) return APP_BOOK_;
+  const id = PropertiesService.getScriptProperties().getProperty('APP_ID');
+  if (!id) throw new Error('ملف التطبيق غير موجود بعد: شغّل setup من محرر السكربت');
+  APP_BOOK_ = SpreadsheetApp.openById(id);
+  return APP_BOOK_;
+}
+
+/** The manager's file (one sheet per fiscal year). */
+function manager_() {
+  return SHEET_ID ? SpreadsheetApp.openById(SHEET_ID) : SpreadsheetApp.getActiveSpreadsheet();
 }
 
 const T_MEMBERS = 'الأعضاء';
@@ -90,7 +104,7 @@ function info_(key) {
 /** req: {key, hash, ops, noData}. Applies the ops and returns the sheet's data. */
 function handle_(req) {
   if (String(req.key || '') !== KEY) return { ok: false, error: 'رمز الربط غير صحيح' };
-  const lock = LockService.getDocumentLock();
+  const lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) return { ok: false, error: 'الملف مشغول، أعد المحاولة' };
   try {
     const db = load_();
@@ -98,7 +112,8 @@ function handle_(req) {
     const idMap = {};
     const done = loadDoneOps_();
     ops.forEach(function (op) { applyOp_(db, op, idMap, done); });
-    if (ops.length || db.dirty) {
+    const synced = syncManager_(db);
+    if (ops.length || db.dirty || synced) {
       save_(db);
       saveDoneOps_(done);
       buildReport_(db);
@@ -123,39 +138,82 @@ function reply_(o, callback) {
     .setMimeType(ContentService.MimeType.JAVASCRIPT);
 }
 
-/* ------------------------------------------------------- menu and triggers */
+/* ------------------------------------------------------------ setup and triggers */
 
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('الصندوق')
-    .addItem('تحديث التقرير الآن', 'refreshReport')
-    .addItem('إعداد الجداول', 'setup')
-    .addToUi();
-}
-
-/** Run once from the editor: creates the tabs and asks for permissions. */
+/**
+ * Run once from the editor. Makes a safety copy of the manager's file, creates the app
+ * file, moves the app's tables out of the manager's file, does the first sync and installs
+ * the triggers that keep both files in step. Running it again is harmless.
+ */
 function setup() {
+  const props = PropertiesService.getScriptProperties();
+  const mgr = manager_();
+  if (!mgr) throw new Error('اكتب معرّف ملف المسيّر في SHEET_ID');
+  const tz = mgr.getSpreadsheetTimeZone();
+  if (!props.getProperty('BACKUP_ID')) {
+    const copy = mgr.copy(mgr.getName() + ' — نسخة احتياطية قبل الربط ' + Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
+    props.setProperty('BACKUP_ID', copy.getId());
+  }
+  let created = false;
+  if (!props.getProperty('APP_ID')) {
+    const book = SpreadsheetApp.create(APP_FILE_NAME);
+    book.setSpreadsheetTimeZone(tz);
+    props.setProperty('APP_ID', book.getId());
+    created = true;
+  }
+  APP_BOOK_ = null;
+  const app = ss_();
+  cleanManager_(mgr);
   const db = load_();
+  syncManager_(db);
   save_(db);
   buildReport_(db);
+  if (created) {
+    app.getSheets().forEach(function (sh) {
+      const n = sh.getName();
+      if ([T_MEMBERS, T_TXNS, T_SETTINGS, T_BASE].indexOf(n) < 0 && n.indexOf(T_REPORT_PREFIX) !== 0) app.deleteSheet(sh);
+    });
+  }
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'syncNow') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('syncNow').timeBased().everyMinutes(5).create();
+  ScriptApp.newTrigger('syncNow').forSpreadsheet(mgr.getId()).onEdit().create();
+  ScriptApp.newTrigger('syncNow').forSpreadsheet(app.getId()).onEdit().create();
+  Logger.log('ملف التطبيق: ' + app.getUrl());
+  Logger.log('النسخة الاحتياطية من ملف المسيّر: https://docs.google.com/spreadsheets/d/' + props.getProperty('BACKUP_ID'));
 }
 
-function refreshReport() {
-  const db = load_();
-  if (db.dirty) save_(db);
-  buildReport_(db);
+/** The app's tables used to live in the manager's file: take them out. */
+function cleanManager_(mgr) {
+  mgr.getSheets().forEach(function (sh) {
+    const n = sh.getName();
+    const ours = n === T_SETTINGS || n === T_BASE || n.indexOf(T_REPORT_PREFIX) === 0;
+    if (!ours && n !== T_MEMBERS && n !== T_TXNS) return;
+    if (ours || sh.getLastRow() <= 1) mgr.deleteSheet(sh);
+    else sh.setName(n + ' (قديم)');
+  });
 }
 
-/** Simple trigger: keep the report and the ids up to date after manual edits. */
-function onEdit(e) {
-  const name = e && e.range && e.range.getSheet().getName();
-  if ([T_MEMBERS, T_TXNS, T_SETTINGS].indexOf(name) < 0) return;
-  const lock = LockService.getDocumentLock();
-  if (!lock.tryLock(5000)) return;
+/** Trigger: every 5 minutes, and after any edit in either file. */
+function syncNow() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
   try {
-    refreshReport();
+    const db = load_();
+    const changed = syncManager_(db);
+    if (changed || db.dirty) {
+      save_(db);
+      buildReport_(db);
+    }
   } finally {
     lock.releaseLock();
   }
+}
+
+function refreshReport() {
+  syncNow();
+  buildReport_(load_());
 }
 
 /* ------------------------------------------------------------------- model */
@@ -328,24 +386,8 @@ function applyOp_(db, op, idMap, done) {
       break;
     }
     case 'replaceAll': {
-      if (d.settings) applyOp_(db, { op: 'settings', data: d.settings }, idMap, done);
-      db.members = (d.members || []).map(function (m) {
-        return {
-          id: m.id, name: norm_(m.name), phone: str_(m.phone), monthlyFee: num_(m.monthlyFee) || 0,
-          active: m.active !== false, joinedEpochDay: m.joinedEpochDay, notes: str_(m.notes),
-        };
-      });
-      db.txnRows = (d.transactions || []).map(function (t) {
-        return {
-          t: {
-            id: t.id, type: t.type, amount: num_(t.amount) || 0, epochDay: t.epochDay,
-            memberId: t.memberId === undefined ? null : t.memberId, period: t.period === undefined ? null : t.period,
-            category: str_(t.category), note: str_(t.note),
-          },
-        };
-      });
-      db.maxM = Math.max.apply(null, [0].concat(db.members.map(function (m) { return m.id; })));
-      db.maxT = Math.max.apply(null, [0].concat(db.txnRows.map(function (x) { return x.t.id; })));
+      // Replacing everything would erase the manager's newer entries: not allowed any more.
+      db.warnings.push('تم تجاهل «رفع كل البيانات»: الجدول مرتبط بملف المسيّر، والبيانات تؤخذ منه');
       break;
     }
     default:
@@ -555,6 +597,727 @@ function writeList_(sh, row, title, header, color, rows, total) {
   return row + 2 + all.length;
 }
 
+/* ============================================================ manager's file sync */
+//
+// The manager's file has one sheet per fiscal year (titles "26-27", "2022-2023", ...):
+//   - a grid: one row per member ("الاسم" column), one column per month; cells hold an
+//     amount or "معفى"; a "المجموع" row ends the members;
+//   - an expenses table ("المبلغ" | "الملاحظات" | "تاريخ الصرف") and a donors table
+//     ("المبلغ" | "التاريخ" | "الاسم"), each ended by a "المجموع" line.
+// Facts compared between the two files:
+//   C  "name|period"      → amount paid for that month, or 'E' (exempt)
+//   X  "amount|note|day"  → how many such expenses
+//   D  "amount|name|day"  → how many such donations
+// A three-way comparison with the state saved after the previous sync (hidden sheet
+// «_مزامنة» in the app file) tells which side changed; when both did, the manager wins.
+
+const T_BASE = '_مزامنة';
+const EXEMPT = 'معفى';
+const FISCAL_MONTHS = {
+  'يناير': 1, 'فبراير': 2, 'مارس': 3, 'ابريل': 4, 'أبريل': 4, 'إبريل': 4, 'مايو': 5, 'يونيو': 6,
+  'يوليو': 7, 'اغسطس': 8, 'أغسطس': 8, 'سبتمبر': 9, 'اكتوبر': 10, 'أكتوبر': 10, 'نوفمبر': 11,
+  'نفمبر': 11, 'دجمبر': 12, 'ديسمبر': 12,
+};
+const BASE_CHUNK = 40000;
+
+/** Brings both files to the same state. Returns true if the app file's data changed. */
+function syncManager_(db) {
+  const book = manager_();
+  if (!book) return false;
+  const st = { db: db, book: book, tz: db.tz, changed: false, base: loadBase_() };
+  readManager_(st);
+  if (!st.grids.length) {
+    db.warnings.push('لم أجد أوراق السنوات في ملف المسيّر');
+    return false;
+  }
+  st.fyStart = latest_(st).months[0] % 100;
+  st.fyNow = fiscalYear_(st, periodOfDay_(db.today));
+  if (st.fyNow > latest_(st).y0) addYearsUpTo_(st, st.fyNow); // a new fiscal year has started
+
+  syncNames_(st);
+  syncMembers_(st);
+  syncFees_(st);
+  syncFacts_(st);
+
+  st.base.ids = {};
+  db.members.forEach(function (m) { st.base.ids[m.id] = m.name; });
+  saveBase_(st.base);
+  return st.changed;
+}
+
+function latest_(st) {
+  return st.grids[st.grids.length - 1];
+}
+
+function fiscalYear_(st, p) {
+  const y = Math.floor(p / 100);
+  return p % 100 >= st.fyStart ? y : y - 1;
+}
+
+function yearOfTitle_(title) {
+  const m = norm_(title).match(/^(\d{2}|\d{4})\s*-\s*(\d{2}|\d{4})$/);
+  if (!m) return 0;
+  const y = Number(m[1]);
+  return y < 100 ? 2000 + y : y;
+}
+
+function three_(m, a, b) {
+  if (m === a) return { v: m };
+  if (m === b) return { v: a, toM: true };
+  if (a === b) return { v: m, toA: true };
+  return { v: m, toA: true, conflict: true };
+}
+
+/* ------------------------------------------------------------ reading the file */
+
+function readManager_(st) {
+  st.grids = [];
+  st.book.getSheets().forEach(function (sh) {
+    const y0 = yearOfTitle_(sh.getName());
+    if (!y0) return;
+    const g = parseGrid_(sh, y0, st.tz);
+    if (g) st.grids.push(g);
+  });
+  st.grids.sort(function (a, b) { return a.y0 - b.y0; });
+}
+
+function reparse_(st, g) {
+  const fresh = parseGrid_(g.sheet, g.y0, st.tz);
+  st.grids[st.grids.indexOf(g)] = fresh;
+  return fresh;
+}
+
+function parseGrid_(sh, y0, tz) {
+  const values = sh.getDataRange().getValues();
+  let hr = -1, nc = -1;
+  for (let r = 0; r < values.length && hr < 0; r++) {
+    const row = values[r];
+    if (!row.some(function (x) { return FISCAL_MONTHS[norm_(x)]; })) continue;
+    for (let c = 0; c < row.length; c++) {
+      if (norm_(row[c]) === 'الاسم') { hr = r; nc = c; break; }
+    }
+  }
+  if (hr < 0) return null;
+  const g = {
+    sheet: sh, title: sh.getName(), y0: y0, values: values, hr: hr, nc: nc,
+    months: [], colOf: {}, rows: [], byName: {}, feeCol: -1, lastRow: -1, totalRow: -1,
+  };
+  let year = y0, prev = null;
+  for (let c = nc - 1; c >= 0; c--) {
+    const m = FISCAL_MONTHS[norm_(values[hr][c])];
+    if (!m) break;
+    if (prev !== null && m < prev) year++;
+    prev = m;
+    g.months.push(year * 100 + m);
+    g.colOf[year * 100 + m] = c;
+  }
+  if (!g.months.length) return null;
+  for (let c = nc + 1; c < values[hr].length; c++) {
+    if (norm_(values[hr][c]).indexOf('مستحقات') === 0) { g.feeCol = c; break; }
+  }
+  for (let r = hr + 1; r < values.length; r++) {
+    const name = norm_(values[r][nc]);
+    if (name === 'المجموع') { g.totalRow = r; break; }
+    if (!name) continue;
+    g.rows.push({ r: r, name: name });
+    if (g.byName[name] === undefined) g.byName[name] = r;
+    g.lastRow = r;
+  }
+  const lastP = g.months[g.months.length - 1];
+  const fallbackDay = dayFromYmd_(Math.floor(lastP / 100), lastP % 100, 1);
+  g.X = findBlock_(values, hr, ['الملاحظات', 'تاريخ الصرف'], function (cols) {
+    const t = cols['الملاحظات'];
+    return { amt: t - 1, text: t, date: cols['تاريخ الصرف'], stop: t };
+  }, tz, fallbackDay);
+  g.D = findBlock_(values, hr, ['التاريخ', 'الاسم'], function (cols) {
+    const d = cols['التاريخ'];
+    return { amt: d - 1, text: cols['الاسم'], date: d, stop: d };
+  }, tz, fallbackDay);
+  return g;
+}
+
+/** The table under the row holding all `labels`, down to its "المجموع" line (row `end`). */
+function findBlock_(values, gridHeader, labels, layout, tz, fallbackDay) {
+  for (let r = gridHeader + 1; r < values.length; r++) {
+    const cols = {};
+    values[r].forEach(function (v, c) { const k = norm_(v); if (k && cols[k] === undefined) cols[k] = c; });
+    if (!labels.every(function (l) { return cols[l] !== undefined; })) continue;
+    const b = layout(cols);
+    if (b.amt < 0) return null;
+    b.first = r + 1;
+    b.end = values.length;
+    b.items = [];
+    for (let i = r + 1; i < values.length; i++) {
+      const row = values[i];
+      if (norm_(row[b.stop]) === 'المجموع') { b.end = i; break; }
+      const raw = [row[b.amt], row[b.text], row[b.date]];
+      const amount = num_(row[b.amt]);
+      if (!(amount > 0)) {
+        // a line without an amount (a note…): not a fact, but it stays where it is
+        if (raw.some(function (v) { return v !== '' && v !== null; })) b.items.push({ keep: true, raw: raw });
+        continue;
+      }
+      const day = toEpochDay_(row[b.date], tz);
+      b.items.push({ amount: Math.round(amount), text: norm_(row[b.text]), day: day === null ? fallbackDay : day, raw: raw });
+    }
+    return b;
+  }
+  return null;
+}
+
+function feeFormulas_(g) {
+  if (g.feeF || g.feeCol < 0 || !g.rows.length) return g.feeF || {};
+  const first = g.rows[0].r;
+  const f = g.sheet.getRange(first + 1, g.feeCol + 1, g.lastRow - first + 1, 1).getFormulas();
+  g.feeF = {};
+  g.rows.forEach(function (row) { g.feeF[row.name] = f[row.r - first][0]; });
+  return g.feeF;
+}
+
+function feeOf_(formula) {
+  const m = String(formula || '').match(/(\d+)\s*\*\s*SUMPRODUCT/i);
+  return m ? Number(m[1]) : null;
+}
+
+function withFee_(formula, fee) {
+  return String(formula).replace(/(\d+)(\s*\*\s*SUMPRODUCT)/i, fee + '$2');
+}
+
+/* ------------------------------------------------------------------ the facts */
+
+function managerFacts_(st) {
+  const F = { C: {}, X: {}, D: {} };
+  st.grids.forEach(function (g) {
+    g.rows.forEach(function (row) {
+      g.months.forEach(function (p) {
+        const v = g.values[row.r][g.colOf[p]];
+        const k = row.name + '|' + p;
+        if (typeof v === 'number' && v > 0) F.C[k] = (typeof F.C[k] === 'number' ? F.C[k] : 0) + Math.round(v);
+        else if (norm_(v) === EXEMPT && F.C[k] === undefined) F.C[k] = 'E';
+      });
+    });
+    [['X', g.X], ['D', g.D]].forEach(function (pair) {
+      if (!pair[1]) return;
+      pair[1].items.forEach(function (it) {
+        if (it.keep) return;
+        const k = it.amount + '|' + it.text + '|' + it.day;
+        F[pair[0]][k] = (F[pair[0]][k] || 0) + 1;
+      });
+    });
+  });
+  return F;
+}
+
+/** Can this month / day be written in the manager's file (now, or by adding next year's sheet)? */
+function canHoldPeriod_(st, p) {
+  const fy = fiscalYear_(st, p);
+  return st.grids.some(function (g) { return g.colOf[p] !== undefined; }) || (fy > latest_(st).y0 && fy <= st.fyNow + 1);
+}
+
+function canHoldDay_(st, day) {
+  const fy = fiscalYear_(st, periodOfDay_(day));
+  return st.grids.some(function (g) { return g.y0 === fy; }) || (fy > latest_(st).y0 && fy <= st.fyNow + 1);
+}
+
+function appFacts_(st) {
+  const db = st.db;
+  const names = {};
+  db.members.forEach(function (m) { names[m.id] = m.name; });
+  const F = { C: {}, X: {}, D: {} };
+  validTxns_(db).forEach(function (t) {
+    if (t.type === 'CONTRIBUTION' || t.type === 'EXEMPTION') {
+      if (!names[t.memberId] || !t.period || !canHoldPeriod_(st, t.period)) return;
+      const k = names[t.memberId] + '|' + t.period;
+      if (t.type === 'CONTRIBUTION' && t.amount > 0) F.C[k] = (typeof F.C[k] === 'number' ? F.C[k] : 0) + t.amount;
+      else if (t.type === 'EXEMPTION' && F.C[k] === undefined) F.C[k] = 'E';
+    } else if (t.type === 'EXPENSE' || t.type === 'DONATION') {
+      if (!(t.amount > 0) || !canHoldDay_(st, t.epochDay)) return;
+      const k = factKey_(st, t, names);
+      const kind = t.type === 'EXPENSE' ? 'X' : 'D';
+      F[kind][k] = (F[kind][k] || 0) + 1;
+    }
+  });
+  return F;
+}
+
+function factKey_(st, t, names) {
+  const text = t.type === 'DONATION' && t.memberId ? names[t.memberId] : t.category;
+  return t.amount + '|' + norm_(text) + '|' + t.epochDay;
+}
+
+/* -------------------------------------------------------------------- members */
+
+/** A member renamed in the app: rename the rows in the manager's file too. */
+function syncNames_(st) {
+  let renamed = false;
+  st.db.members.forEach(function (m) {
+    const old = st.base.ids[m.id];
+    if (!old || old === m.name) return;
+    const has = function (n) { return st.grids.some(function (g) { return g.byName[n] !== undefined; }); };
+    if (!has(old) || has(m.name)) return;
+    st.grids.forEach(function (g) {
+      g.rows.forEach(function (row) {
+        if (row.name === old) g.sheet.getRange(row.r + 1, g.nc + 1).setValue(m.name);
+      });
+    });
+    const b = st.base;
+    Object.keys(b.C).forEach(function (k) {
+      const i = k.lastIndexOf('|');
+      if (k.slice(0, i) === old) { b.C[m.name + k.slice(i)] = b.C[k]; delete b.C[k]; }
+    });
+    ['active', 'fee'].forEach(function (f) {
+      if (b[f][old] !== undefined) { b[f][m.name] = b[f][old]; delete b[f][old]; }
+    });
+    renamed = true;
+  });
+  if (renamed) readManager_(st);
+}
+
+function syncMembers_(st) {
+  const db = st.db;
+  const byName = {};
+  db.members.forEach(function (m) { byName[m.name] = m; });
+  const F = managerFacts_(st);
+
+  // names in the manager's file that the app does not have yet
+  st.grids.forEach(function (g) {
+    g.rows.forEach(function (row) {
+      if (byName[row.name]) return;
+      const m = newMemberFrom_(st, row.name, F.C);
+      db.members.push(m);
+      byName[row.name] = m;
+      st.changed = true;
+    });
+  });
+
+  // active = has a row in this year's sheet
+  const g = latest_(st);
+  const toAdd = [];
+  db.members.forEach(function (m) {
+    const mv = g.byName[m.name] !== undefined;
+    const bv = st.base.active[m.name];
+    let merged = mv;
+    if (mv !== m.active) {
+      if (m.active) {
+        if (bv === true) { m.active = false; st.changed = true; merged = false; } // removed by the manager
+        else { toAdd.push(m); merged = true; } // new in the app
+      } else if (bv === true) {
+        merged = true; // deactivated in the app: the manager's row stays
+      } else {
+        m.active = true;
+        st.changed = true;
+      }
+    }
+    st.base.active[m.name] = merged;
+  });
+  if (toAdd.length) {
+    toAdd.forEach(function (m) { addMemberRow_(st, latest_(st), m.name, m.monthlyFee); });
+  }
+}
+
+/** A member who appears in the manager's file only: same rules as the Excel import. */
+function newMemberFrom_(st, name, C) {
+  const db = st.db;
+  const paid = [], exempt = [];
+  Object.keys(C).forEach(function (k) {
+    const i = k.lastIndexOf('|');
+    if (k.slice(0, i) !== name) return;
+    const p = Number(k.slice(i + 1));
+    if (C[k] === 'E') exempt.push(p); else paid.push(p);
+  });
+  paid.sort(function (a, b) { return a - b; });
+  const firstPaid = paid.length ? paid[0] : null;
+  const before = exempt.filter(function (p) { return firstPaid === null || p < firstPaid; });
+  const firstGrid = st.grids.filter(function (g) { return g.byName[name] !== undefined; })[0];
+  const firstMonth = firstGrid.months[0];
+  let joined;
+  if (before.length) joined = nextPeriod_(Math.max.apply(null, before));
+  else if (firstPaid !== null) joined = firstMonth < db.settings.startPeriod ? Math.min(firstPaid, firstMonth) : firstPaid;
+  else joined = Math.max(db.settings.startPeriod, firstMonth);
+
+  const g = latest_(st);
+  let fee = g.byName[name] !== undefined ? feeOf_(feeFormulas_(g)[name]) : null;
+  if (!fee) {
+    const counts = {};
+    const last = st.grids.filter(function (x) { return x.byName[name] !== undefined; }).pop();
+    last.months.forEach(function (p) {
+      const v = last.values[last.byName[name]][last.colOf[p]];
+      if (typeof v === 'number' && v > 0) counts[v] = (counts[v] || 0) + 1;
+    });
+    const best = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; })[0];
+    fee = best ? Number(best) : db.settings.defaultFee;
+  }
+  return {
+    id: ++db.maxM, name: name, phone: '', monthlyFee: fee || 0, active: g.byName[name] !== undefined,
+    joinedEpochDay: dayFromYmd_(Math.floor(joined / 100), joined % 100, 1), notes: '',
+  };
+}
+
+/** Adds a member at the end of a year's list, with the formulas of the row above. */
+function addMemberRow_(st, g, name, fee) {
+  const sh = g.sheet;
+  if (g.lastRow < 0) {
+    sh.getRange(g.hr + 2, g.nc + 1).setValue(name);
+    return reparse_(st, g);
+  }
+  const L = g.lastRow + 1; // the last member's row (1-based)
+  const width = sh.getLastColumn();
+  // Insert inside the list so that the totals' ranges grow, copy the last member up,
+  // and give the bottom row (which keeps its own formulas) to the new member.
+  sh.insertRowBefore(L);
+  sh.getRange(L + 1, 1, 1, width).copyTo(sh.getRange(L, 1, 1, width));
+  const row = L + 1;
+  const formulas = sh.getRange(row, 1, 1, width).getFormulas()[0];
+  g.months.forEach(function (p) {
+    const c = g.colOf[p];
+    if (!formulas[c]) sh.getRange(row, c + 1).setValue('');
+  });
+  sh.getRange(row, g.nc + 1).setValue(name);
+  if (g.feeCol >= 0 && formulas[g.feeCol] && fee > 0 && feeOf_(formulas[g.feeCol]) !== null) {
+    sh.getRange(row, g.feeCol + 1).setFormula(withFee_(formulas[g.feeCol], fee));
+  }
+  return reparse_(st, g);
+}
+
+/** The monthly fee lives in the arrears formula of this year's sheet ("500*SUMPRODUCT…"). */
+function syncFees_(st) {
+  const g = latest_(st);
+  const f = feeFormulas_(g);
+  st.db.members.forEach(function (m) {
+    const r = g.byName[m.name];
+    if (r === undefined) return;
+    const mf = feeOf_(f[m.name]);
+    if (mf === null) return;
+    const res = three_(mf, m.monthlyFee, st.base.fee[m.name]);
+    if (res.toM && m.monthlyFee > 0) {
+      g.sheet.getRange(r + 1, g.feeCol + 1).setFormula(withFee_(f[m.name], m.monthlyFee));
+    } else if (res.toA) {
+      m.monthlyFee = mf;
+      st.changed = true;
+    }
+    st.base.fee[m.name] = res.toM && !(m.monthlyFee > 0) ? mf : res.v;
+  });
+}
+
+/* ---------------------------------------------------------------- the facts sync */
+
+function syncFacts_(st) {
+  const db = st.db;
+  const FM = managerFacts_(st);
+  const FA = appFacts_(st);
+  const base = st.base;
+  const byName = {};
+  db.members.forEach(function (m) { byName[m.name] = m; });
+
+  // contributions and exemptions
+  const cellWrites = [];
+  const keysC = union_(FM.C, FA.C, base.C);
+  const newC = {};
+  keysC.forEach(function (k) {
+    const m = FM.C[k] === undefined ? null : FM.C[k];
+    const a = FA.C[k] === undefined ? null : FA.C[k];
+    const res = three_(m, a, base.C[k] === undefined ? null : base.C[k]);
+    const i = k.lastIndexOf('|');
+    const name = k.slice(0, i), p = Number(k.slice(i + 1));
+    if (res.conflict) db.warnings.push('تعارض في «' + name + '» شهر ' + periodText_(p) + ': اعتُمد ملف المسيّر');
+    if (res.toA) setAppMonth_(st, byName[name], p, res.v);
+    if (res.toM) cellWrites.push({ name: name, p: p, v: res.v, k: k });
+    if (res.v !== null) newC[k] = res.v;
+  });
+
+  // expenses and donations
+  const blockChanges = [];
+  const newX = {}, newD = {};
+  [['X', newX, 'EXPENSE'], ['D', newD, 'DONATION']].forEach(function (kind) {
+    const K = kind[0];
+    union_(FM[K], FA[K], base[K]).forEach(function (k) {
+      const res = three_(FM[K][k] || 0, FA[K][k] || 0, base[K][k] || 0);
+      if (res.conflict) db.warnings.push('تعارض في ' + (K === 'X' ? 'مصروف' : 'تبرع') + ' (' + k.split('|')[1] + '): اعتُمد ملف المسيّر');
+      if (res.toA) setAppItems_(st, kind[2], k, res.v - (FA[K][k] || 0));
+      if (res.toM) blockChanges.push({ K: K, k: k, delta: res.v - (FM[K][k] || 0) });
+      if (res.v) kind[1][k] = res.v;
+    });
+  });
+
+  writeCells_(st, cellWrites, FM.C, byName);
+  writeBlocks_(st, blockChanges);
+
+  base.C = newC;
+  base.X = newX;
+  base.D = newD;
+}
+
+function union_() {
+  const seen = {};
+  const out = [];
+  Array.prototype.forEach.call(arguments, function (o) {
+    Object.keys(o).forEach(function (k) { if (!seen[k]) { seen[k] = true; out.push(k); } });
+  });
+  return out;
+}
+
+/* ---------------------------------------------------------- writing the app file */
+
+function setAppMonth_(st, member, p, v) {
+  const db = st.db;
+  if (!member) return;
+  let day = null, note = '';
+  db.txnRows = db.txnRows.filter(function (x) {
+    const t = x.t;
+    if (!t || t.memberId !== member.id || t.period !== p || (t.type !== 'CONTRIBUTION' && t.type !== 'EXEMPTION')) return true;
+    if (t.type === 'CONTRIBUTION' && (day === null || t.epochDay < day)) { day = t.epochDay; note = t.note; }
+    return false;
+  });
+  if (day === null) day = Math.min(dayFromYmd_(Math.floor(p / 100), p % 100, 1), db.today);
+  if (v !== null) {
+    db.txnRows.push({
+      t: {
+        id: ++db.maxT, type: v === 'E' ? 'EXEMPTION' : 'CONTRIBUTION', amount: v === 'E' ? 0 : v,
+        epochDay: day, memberId: member.id, period: p, category: '', note: v === 'E' ? '' : note,
+      },
+    });
+  }
+  st.changed = true;
+}
+
+function setAppItems_(st, type, k, delta) {
+  const db = st.db;
+  const parts = k.split('|');
+  const amount = Number(parts[0]), text = parts.slice(1, parts.length - 1).join('|'), day = Number(parts[parts.length - 1]);
+  if (delta > 0) {
+    for (let i = 0; i < delta; i++) {
+      db.txnRows.push({
+        t: { id: ++db.maxT, type: type, amount: amount, epochDay: day, memberId: null, period: null, category: text, note: '' },
+      });
+    }
+  } else if (delta < 0) {
+    const names = {};
+    db.members.forEach(function (m) { names[m.id] = m.name; });
+    let left = -delta;
+    for (let i = db.txnRows.length - 1; i >= 0 && left > 0; i--) {
+      const t = db.txnRows[i].t;
+      if (t && t.type === type && factKey_(st, t, names) === k) { db.txnRows.splice(i, 1); left--; }
+    }
+  }
+  st.changed = true;
+}
+
+/* ------------------------------------------------------ writing the manager's file */
+
+function gridForPeriod_(st, p) {
+  const fy = fiscalYear_(st, p);
+  if (fy > latest_(st).y0) addYearsUpTo_(st, fy);
+  const all = st.grids.filter(function (g) { return g.colOf[p] !== undefined; });
+  return all.filter(function (g) { return g.y0 === fy; })[0] || all[all.length - 1] || null;
+}
+
+function gridForDay_(st, day) {
+  const fy = fiscalYear_(st, periodOfDay_(day));
+  if (fy > latest_(st).y0) addYearsUpTo_(st, fy);
+  return st.grids.filter(function (g) { return g.y0 === fy; })[0] || null;
+}
+
+function writeCells_(st, writes, FMC, byName) {
+  if (!writes.length) return;
+  // first the sheets and rows that are missing
+  writes.forEach(function (w) {
+    let g = gridForPeriod_(st, w.p);
+    if (g && g.byName[w.name] === undefined) {
+      const m = byName[w.name];
+      addMemberRow_(st, g, w.name, m ? m.monthlyFee : 0);
+    }
+  });
+  writes.forEach(function (w) {
+    const g = gridForPeriod_(st, w.p);
+    if (!g || g.byName[w.name] === undefined) return;
+    // the same month may also sit in another year's sheet: this cell holds the rest
+    let other = 0;
+    st.grids.forEach(function (x) {
+      if (x === g || x.byName[w.name] === undefined || x.colOf[w.p] === undefined) return;
+      const v = x.values[x.byName[w.name]][x.colOf[w.p]];
+      if (typeof v === 'number') other += v;
+    });
+    let v = w.v === 'E' ? EXEMPT : w.v === null ? '' : w.v - other;
+    if (typeof v === 'number' && v <= 0) v = '';
+    const r = g.byName[w.name], c = g.colOf[w.p];
+    g.sheet.getRange(r + 1, c + 1).setValue(v);
+    g.values[r][c] = v;
+  });
+}
+
+function writeBlocks_(st, changes) {
+  if (!changes.length) return;
+  // group by sheet: removals come out of the sheets that hold the item, newest year first
+  const plans = [];
+  const planOf = function (g, K) {
+    let p = plans.filter(function (x) { return x.g.sheet.getName() === g.sheet.getName() && x.K === K; })[0];
+    if (!p) {
+      p = { g: g, K: K, items: g[K].items.slice(), add: [] };
+      plans.push(p);
+    }
+    return p;
+  };
+  changes.forEach(function (ch) {
+    const parts = ch.k.split('|');
+    const day = Number(parts[parts.length - 1]);
+    if (ch.delta > 0) {
+      const g = gridForDay_(st, day);
+      if (!g || !g[ch.K]) { st.db.warnings.push('لا مكان في ملف المسيّر لـ ' + parts[1]); return; }
+      const p = planOf(g, ch.K);
+      for (let i = 0; i < ch.delta; i++) {
+        p.add.push({
+          amount: Number(parts[0]), day: day, raw: null,
+          text: parts.slice(1, parts.length - 1).join('|'),
+        });
+      }
+    } else {
+      let left = -ch.delta;
+      const same = function (it) { return !it.keep && it.amount + '|' + it.text + '|' + it.day === ch.k; };
+      st.grids.slice().reverse().forEach(function (g) {
+        if (!left || !g[ch.K] || !g[ch.K].items.some(same)) return;
+        const p = planOf(g, ch.K);
+        for (let i = p.items.length - 1; i >= 0 && left > 0; i--) {
+          if (same(p.items[i])) { p.items.splice(i, 1); left--; }
+        }
+      });
+    }
+  });
+  plans.forEach(function (p) {
+    p.add.sort(function (a, b) { return a.day - b.day; });
+    writeBlock_(st, p.g.sheet.getName(), p.K, p.items.concat(p.add));
+  });
+}
+
+/** Rewrites a table with `items`, adding lines inside it when it is full. */
+function writeBlock_(st, title, K, items) {
+  let g = st.grids.filter(function (x) { return x.sheet.getName() === title; })[0];
+  let b = g[K];
+  const cap = b.end - b.first;
+  if (items.length > cap) {
+    const n = items.length - cap;
+    // inside the table (before its last line) so that its total's range grows
+    g.sheet.insertRowsBefore(cap > 0 ? b.end : b.end + 1, n);
+    g = reparse_(st, g);
+    b = g[K];
+  }
+  const rows = b.end - b.first;
+  if (rows <= 0) return;
+  const cols = [[], [], []];
+  for (let i = 0; i < rows; i++) {
+    const it = items[i];
+    let row;
+    if (!it) row = ['', '', ''];
+    else if (it.raw) row = it.raw;
+    else row = [it.amount, it.text, dateOf_(it.day, st.tz)];
+    cols[0].push([row[0]]);
+    cols[1].push([row[1]]);
+    cols[2].push([row[2]]);
+  }
+  g.sheet.getRange(b.first + 1, b.amt + 1, rows, 1).setValues(cols[0]);
+  g.sheet.getRange(b.first + 1, b.text + 1, rows, 1).setValues(cols[1]);
+  g.sheet.getRange(b.first + 1, b.date + 1, rows, 1).setValues(cols[2]);
+  reparse_(st, g);
+}
+
+/* ------------------------------------------------------------- a new year's sheet */
+
+function addYearsUpTo_(st, fy) {
+  while (latest_(st).y0 < fy) addYearSheet_(st);
+}
+
+/** Copies the last year's sheet: same layout and formulas, empty months and tables. */
+function addYearSheet_(st) {
+  const src = latest_(st);
+  const prev = st.grids.length > 1 ? st.grids[st.grids.length - 2] : null;
+  const y0 = src.y0 + 1;
+  const long = /^\d{4}/.test(norm_(src.title));
+  const title = long ? y0 + '-' + (y0 + 1) : pad_(y0 % 100) + '-' + pad_((y0 + 1) % 100);
+  if (!st.book.getSheetByName(title)) {
+    const sh = src.sheet.copyTo(st.book);
+    sh.setName(title);
+    const range = sh.getDataRange();
+    const formulas = range.getFormulas();
+    const values = range.getValues();
+    const span = src.y0 + '-' + (src.y0 + 1);
+    const firstRow = src.rows.length ? src.rows[0].r + 1 : src.hr + 2;
+    const lastRow = src.lastRow + 1;
+    const esc = function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+    for (let r = 0; r < formulas.length; r++) {
+      for (let c = 0; c < formulas[r].length; c++) {
+        const f = formulas[r][c];
+        if (!f) {
+          if (typeof values[r][c] === 'string' && values[r][c].indexOf(span) >= 0) {
+            sh.getRange(r + 1, c + 1).setValue(values[r][c].replace(span, y0 + '-' + (y0 + 1)));
+          }
+          continue;
+        }
+        let f2 = f.replace(new RegExp('DATE\\(' + src.y0 + '([;,])', 'g'), 'DATE(' + y0 + '$1');
+        if (prev) {
+          // what pointed at the year before now points at the year just ended
+          f2 = f2.split("'" + prev.title + "'!").join("'" + src.title + "'!");
+          f2 = f2.replace(new RegExp("('" + esc(src.title) + "'!\\$?[A-Z]+\\$?)(\\d+)(:\\$?[A-Z]+\\$?)(\\d+)", 'g'),
+            function (all, a, r1, b) { return a + firstRow + b + lastRow; });
+        }
+        if (f2 !== f) sh.getRange(r + 1, c + 1).setFormula(f2);
+      }
+    }
+    // empty months and tables (values only: formulas stay)
+    const clear = function (r1, r2, c) {
+      for (let r = r1; r < r2; r++) if (!formulas[r][c] && values[r][c] !== '') sh.getRange(r + 1, c + 1).setValue('');
+    };
+    const mcols = src.months.map(function (p) { return src.colOf[p]; });
+    const c1 = Math.min.apply(null, mcols), c2 = Math.max.apply(null, mcols);
+    let plain = true;
+    src.rows.forEach(function (row) { for (let c = c1; c <= c2; c++) if (formulas[row.r][c]) plain = false; });
+    if (plain && src.rows.length) sh.getRange(firstRow, c1 + 1, lastRow - firstRow + 1, c2 - c1 + 1).clearContent();
+    else src.rows.forEach(function (row) { mcols.forEach(function (c) { clear(row.r, row.r + 1, c); }); });
+    ['X', 'D'].forEach(function (K) {
+      const b = src[K];
+      if (!b) return;
+      [b.amt, b.text, b.date].forEach(function (c) { clear(b.first, b.end, c); });
+    });
+  }
+  readManager_(st);
+}
+
+/* ------------------------------------------------------------- the saved state */
+
+function loadBase_() {
+  const sh = ss_().getSheetByName(T_BASE);
+  let raw = '';
+  if (sh && sh.getLastRow() > 0) {
+    raw = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(function (r) { return String(r[0] || '').slice(1); }).join('');
+  }
+  let b = {};
+  try { b = raw ? JSON.parse(raw) : {}; } catch (e) { b = {}; }
+  ['C', 'X', 'D', 'active', 'fee', 'ids'].forEach(function (k) { b[k] = b[k] || {}; });
+  Object.defineProperty(b, 'loaded', { value: raw, enumerable: false });
+  return b;
+}
+
+function saveBase_(b) {
+  // keys in a fixed order, so that the same state always gives the same text
+  const sorted = {};
+  Object.keys(b).sort().forEach(function (k) {
+    const o = b[k], x = {};
+    Object.keys(o).sort().forEach(function (kk) { x[kk] = o[kk]; });
+    sorted[k] = x;
+  });
+  const s = JSON.stringify(sorted);
+  if (s === b.loaded) return;
+  const book = ss_();
+  let sh = book.getSheetByName(T_BASE);
+  if (!sh) {
+    sh = book.insertSheet(T_BASE);
+    sh.hideSheet();
+  }
+  const rows = [];
+  // each piece starts with "#" so that no cell is ever read as a formula
+  for (let i = 0; i < s.length; i += BASE_CHUNK) rows.push(['#' + s.slice(i, i + BASE_CHUNK)]);
+  sh.clear();
+  sh.getRange(1, 1, rows.length, 1).setNumberFormat('@').setValues(rows);
+}
+
 /* --------------------------------------------------------------- helpers */
 
 function json_(o) {
@@ -581,7 +1344,7 @@ function rows_(sh, ncols) {
 
 /** Operations already applied, so a retried request is not applied twice: [opId, tempId, realId]. */
 function loadDoneOps_() {
-  const raw = PropertiesService.getDocumentProperties().getProperty('doneOps');
+  const raw = PropertiesService.getScriptProperties().getProperty('doneOps');
   const list = raw ? JSON.parse(raw) : [];
   const done = { ops: {}, temp: {}, list: list, added: [] };
   list.forEach(function (e) {
@@ -595,7 +1358,7 @@ function saveDoneOps_(done) {
   if (!done.added.length) return;
   let list = done.list.concat(done.added);
   if (list.length > DONE_OPS_LIMIT) list = list.slice(list.length - DONE_OPS_LIMIT);
-  PropertiesService.getDocumentProperties().setProperty('doneOps', JSON.stringify(list));
+  PropertiesService.getScriptProperties().setProperty('doneOps', JSON.stringify(list));
 }
 
 function norm_(v) {
