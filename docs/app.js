@@ -261,7 +261,9 @@ function report(M) {
   ];
   if (Y.donations) lines.push('🎁 تبرعات السنة: ' + money(Y.donations));
   lines.push('⬇️ مصاريف السنة: ' + money(Y.expenses));
-  if (Y.arrears > 0) lines.push('⏳ مستحقات السنة: ' + money(Y.arrears));
+  if (Y.arrears + Y.before > 0) {
+    lines.push('⏳ إجمالي المستحقات: ' + money(Y.arrears + Y.before) + (Y.before ? ' (السنة ' + money(Y.arrears) + ' + السنوات السابقة ' + money(Y.before) + ')' : ''));
+  }
   lines.push('', '📅 اشتراكات ' + fmtP(p) + ': ' + money(mo.collected) + ' من ' + money(mo.expected));
   const paid = mo.rows.filter((r) => r.isPaid);
   if (paid.length) lines.push('✅ دفعوا (' + paid.length + '): ' + paid.map((r) => r.m.name).join('، '));
@@ -693,7 +695,7 @@ const SCREENS = {
         <div class="stats">
           ${statCard('الاشتراكات', Y.contrib, 'income', ICON.coins)}
           ${statCard('المصاريف', Y.expenses, 'expense', ICON.receipt, '#/expenses?y=' + y)}
-          ${statCard('إجمالي المستحقات', Y.arrears, Y.arrears ? 'warn' : 'income', ICON.clock, '', Y.before ? 'ومن سنوات سابقة: ' + money(Y.before) : (isNow ? 'حتى نهاية الشهر الماضي' : ''))}
+          ${statCard('إجمالي المستحقات', Y.arrears + Y.before, Y.arrears + Y.before ? 'warn' : 'income', ICON.clock, '', Y.before ? 'السنة ' + money(Y.arrears) + ' + السابقة ' + money(Y.before) : (isNow ? 'حتى نهاية الشهر الماضي' : ''))}
           ${statCard('التبرعات', Y.donations, 'income', ICON.gift, '#/expenses?y=' + y)}
         </div>
         ${isNow ? `<a class="card month-card" href="#/month">
@@ -1104,7 +1106,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v9 • ' + navigator.userAgent);
+  line('app v10 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
