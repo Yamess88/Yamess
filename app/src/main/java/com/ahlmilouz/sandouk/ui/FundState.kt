@@ -14,6 +14,7 @@ import com.ahlmilouz.sandouk.util.nextPeriod
 import com.ahlmilouz.sandouk.util.periodOfEpochDay
 import com.ahlmilouz.sandouk.util.prevPeriod
 import com.ahlmilouz.sandouk.util.todayEpochDay
+import java.text.Collator
 import java.util.Locale
 
 data class MemberStats(
@@ -232,7 +233,7 @@ data class FundState(
             val due = dueFor(m, period)
             val exempt = isExempt(m.id, period)
             if (due > 0 || paid > 0 || exempt) MonthRow(m, paid, due, exempt) else null
-        }.sortedWith(compareBy<MonthRow> { it.isPaid }.thenBy { it.member.name })
+        }.sortedWith(compareBy<MonthRow> { it.isPaid }.thenBy(arabic) { it.member.name })
         return MonthSummary(period, rows)
     }
 
@@ -385,5 +386,8 @@ data class FundState(
         return lines.joinToString("\n")
     }
 }
+
+/** Sorts names as the iPhone app does. */
+private val arabic: Collator = Collator.getInstance(Locale("ar"))
 
 val EXPENSE_CATEGORIES = listOf("مساعدة اجتماعية", "علاج", "مناسبة", "تعليم", "مصاريف إدارية", "أخرى")
