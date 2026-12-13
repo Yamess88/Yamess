@@ -351,12 +351,20 @@ data class FundState(
 
     fun remindText(m: Member): String {
         val st = stats(m)
-        // the current month too, when it is not paid yet
+        // dues = months already over (like the sheet: EOMONTH < TODAY); the running month is only mentioned
         val cur = currentPeriod()
         val left = maxOf(0L, dueFor(m, cur) - paidFor(m.id, cur))
-        val months = if (left > 0) st.unpaidPeriods + cur else st.unpaidPeriods
-        return "السلام عليكم ${m.name}\nتذكير ودي من ${settings.fundName}:\n" +
-            "الاشتراكات غير المسددة: ${monthsText(months)}\nالمجموع: ${money(st.arrears + left)}\nجزاكم الله خيرا"
+        val lines = mutableListOf("السلام عليكم ${m.name}", "تذكير ودي من ${settings.fundName}:")
+        if (st.unpaidPeriods.isNotEmpty()) {
+            lines += "الاشتراكات المستحقة: ${monthsText(st.unpaidPeriods)}"
+            lines += "المجموع: ${money(st.arrears)}"
+        }
+        if (left > 0) {
+            lines += (if (st.unpaidPeriods.isNotEmpty()) "و" else "") +
+                "اشتراك الشهر الجاري ${Fmt.period(cur)}: ${money(left)} (يُستحق بنهاية الشهر)"
+        }
+        lines += "جزاكم الله خيرا"
+        return lines.joinToString("\n")
     }
 
     fun receiptText(m: Member, amount: Long, parts: List<PayPart>, epochDay: Long): String {

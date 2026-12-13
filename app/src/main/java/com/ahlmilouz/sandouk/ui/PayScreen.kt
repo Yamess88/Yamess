@@ -53,6 +53,7 @@ import com.ahlmilouz.sandouk.data.TxType
 import com.ahlmilouz.sandouk.data.Txn
 import com.ahlmilouz.sandouk.util.Fmt
 import com.ahlmilouz.sandouk.util.currentPeriod
+import com.ahlmilouz.sandouk.util.prevPeriod
 import com.ahlmilouz.sandouk.util.todayEpochDay
 
 private const val DAY_MS = 86_400_000L
@@ -71,7 +72,7 @@ fun PayScreen(state: FundState, vm: FundViewModel, nav: NavController, memberId:
     val last = state.lastPaid(m)
     val startFrom = remember(m.id) { if (presetFrom > 0) presetFrom else state.payFrom(m) }
     var from by rememberSaveable { mutableIntStateOf(startFrom) }
-    val owedToNow = state.owed(m, from, currentPeriod())
+    val owedToNow = state.owed(m, from, currentPeriod().prevPeriod()) // months already over only
     var amount by rememberSaveable {
         mutableStateOf(
             (if (owedToNow > 0) owedToNow else state.feeAt(m, startFrom)).let { if (it > 0) it.toString() else "" }

@@ -943,7 +943,7 @@ const SCREENS = {
     const last = M.lastPaid(m);
     const owedToNow = (() => {
       let sum = 0;
-      for (let p = from; p <= curPeriod(); p = nextP(p)) sum += Math.max(0, M.due(m, p) - M.paidFor(m.id, p));
+      for (let p = from, end = prevP(curPeriod()); p <= end; p = nextP(p)) sum += Math.max(0, M.due(m, p) - M.paidFor(m.id, p));
       return sum;
     })();
     return {
@@ -1350,7 +1350,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v14 • ' + navigator.userAgent);
+  line('app v15 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -1421,12 +1421,14 @@ function monthsText(list) {
 
 function remindText(M, m) {
   const st = M.stats(m);
-  // the current month too, when it is not paid yet
+  // dues = months already over (like the sheet: EOMONTH < TODAY); the running month is only mentioned
   const cur = curPeriod();
   const left = Math.max(0, M.due(m, cur) - M.paidFor(m.id, cur));
-  const months = left > 0 ? st.unpaid.concat([cur]) : st.unpaid;
-  return 'السلام عليكم ' + m.name + '\nتذكير ودي من ' + M.st.fundName + ':\n' +
-    'الاشتراكات غير المسددة: ' + monthsText(months) + '\nالمجموع: ' + money(st.arrears + left) + '\nجزاكم الله خيرا';
+  const lines = ['السلام عليكم ' + m.name, 'تذكير ودي من ' + M.st.fundName + ':'];
+  if (st.unpaid.length) lines.push('الاشتراكات المستحقة: ' + monthsText(st.unpaid), 'المجموع: ' + money(st.arrears));
+  if (left > 0) lines.push((st.unpaid.length ? 'و' : '') + 'اشتراك الشهر الجاري ' + fmtP(cur) + ': ' + money(left) + ' (يُستحق بنهاية الشهر)');
+  lines.push('جزاكم الله خيرا');
+  return lines.join('\n');
 }
 
 function receiptText(M, m, amount, parts, epochDay) {
