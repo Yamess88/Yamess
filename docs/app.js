@@ -264,8 +264,57 @@ function jsonp(params) {
   });
 }
 
+/** Asks through a hidden frame: the script's page hands the answer over with postMessage. */
+function viaFrame(params, ms) {
+  return new Promise((resolve, reject) => {
+    const id = 'f' + Date.now().toString(36) + (++cbCount);
+    const qs = Object.keys(params).map((k) => k + '=' + encodeURIComponent(params[k])).join('&');
+    const fr = document.createElement('iframe');
+    fr.style.cssText = 'position:absolute;width:1px;height:1px;border:0;left:-9999px;top:0';
+    fr.setAttribute('aria-hidden', 'true');
+    const finish = (fn, v) => {
+      clearTimeout(timer);
+      window.removeEventListener('message', onMsg);
+      fr.remove();
+      fn(v);
+    };
+    const onMsg = (ev) => {
+      const d = ev.data;
+      if (!d || d.miloudFrame !== id) return;
+      if (!/(^https:\/\/[\w.-]+\.googleusercontent\.com$)|(^https:\/\/script\.google\.com$)|(^http:\/\/127\.0\.0\.1(:\d+)?$)/.test(ev.origin)) return;
+      finish(resolve, d.r);
+    };
+    window.addEventListener('message', onMsg);
+    const timer = setTimeout(() => finish(reject, new Error('frame timeout')), ms || 25000);
+    fr.src = S.url + (S.url.includes('?') ? '&' : '?') + qs + '&frame=' + id;
+    document.body.appendChild(fr);
+  });
+}
+
+/** JSONP first; if this browser blocks it, the frame (and remember what worked). */
+async function ask_(params) {
+  if (S.via === 'frame') {
+    try { return await viaFrame(params); } catch (e) { /* try JSONP below */ }
+  }
+  try {
+    const r = await jsonp(params);
+    if (S.via === 'frame') { S.via = 'jsonp'; save(); }
+    return r;
+  } catch (err) {
+    if (S.via === 'frame' || !/JS-/.test(err.message)) throw err;
+    try {
+      const r = await viaFrame(params);
+      S.via = 'frame';
+      save();
+      return r;
+    } catch (e2) {
+      throw new Error(err.message.replace(/\)$/, ' F)'));
+    }
+  }
+}
+
 async function callSheet(params) {
-  const r = await jsonp(params);
+  const r = await ask_(params);
   if (!r || !r.ok) throw new Error((r && r.error) || 'خطأ غير معروف');
   return r;
 }
@@ -769,7 +818,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v7 • ' + navigator.userAgent);
+  line('app v8 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -792,6 +841,21 @@ async function runDiag() {
   await probe('11 img script.google.com', () => viaImg('https://script.google.com/favicon.ico'));
   await probe('12 img googleusercontent', () => viaImg('https://script.googleusercontent.com/favicon.ico'));
   await probe('13 img www.google.com', () => viaImg('https://www.google.com/favicon.ico'));
+  const fid = 'd' + Date.now().toString(36);
+  await probe('14 iframe postMessage', () => new Promise((resolve, reject) => {
+    const fr = document.createElement('iframe');
+    fr.style.cssText = 'position:absolute;width:1px;height:1px;border:0;left:-9999px';
+    const t = setTimeout(() => { window.removeEventListener('message', on); fr.remove(); reject(new Error('no message (old Code.gs?)')); }, 20000);
+    const on = (ev) => {
+      if (!ev.data || ev.data.miloudFrame !== fid) return;
+      clearTimeout(t); window.removeEventListener('message', on); fr.remove();
+      resolve(ev.origin.replace('https://', '').slice(-28) + ' ' + JSON.stringify(ev.data.r).slice(0, 40));
+    };
+    window.addEventListener('message', on);
+    fr.src = base + '&frame=' + fid;
+    document.body.appendChild(fr);
+  }));
+  await probe('15 googleapis cors', () => fetchInfo('https://sheets.googleapis.com/$discovery/rest?version=v4'));
   await probe('8 control: gstatic script', () => viaScript('https://www.gstatic.com/charts/loader.js'));
   await probe('9 control: github cors', () => fetchInfo('https://api.github.com/zen'));
   line('— انتهى —');

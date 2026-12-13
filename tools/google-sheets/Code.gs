@@ -69,16 +69,17 @@ const DONE_OPS_LIMIT = 400;
 //   ?callback=fn&payload=<json req>  → fn(<same reply as doPost>)
 function doGet(e) {
   const p = (e && e.parameter) || {};
+  const via = { callback: p.callback, frame: p.frame };
   if (p.payload) {
     let req;
     try {
       req = JSON.parse(p.payload);
     } catch (err) {
-      return reply_({ ok: false, error: 'طلب غير صالح' }, p.callback);
+      return reply_({ ok: false, error: 'طلب غير صالح' }, via);
     }
-    return reply_(handle_(req), p.callback);
+    return reply_(handle_(req), via);
   }
-  return reply_(info_(p.key), p.callback);
+  return reply_(info_(p.key), via);
 }
 
 function doPost(e) {
@@ -131,8 +132,19 @@ function handle_(req) {
   }
 }
 
-function reply_(o, callback) {
-  const cb = String(callback || '');
+/**
+ * The answer, in the form the app asked for: JSON, JSONP (callback=…), or a tiny page that
+ * hands the answer to the app with postMessage (frame=…), for phones whose browser will not
+ * let a page read the answer any other way.
+ */
+function reply_(o, via) {
+  const cb = String((via && via.callback) || '');
+  const frame = String((via && via.frame) || '');
+  if (/^[\w-]{1,40}$/.test(frame)) {
+    const msg = JSON.stringify({ miloudFrame: frame, r: o }).replace(/</g, '\\u003c');
+    return HtmlService.createHtmlOutput('<script>window.top.postMessage(' + msg + ', "*");</script>')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  }
   if (!/^[A-Za-z_$][\w$]{0,63}$/.test(cb)) return json_(o);
   return ContentService.createTextOutput(cb + '(' + JSON.stringify(o) + ');')
     .setMimeType(ContentService.MimeType.JAVASCRIPT);
