@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.ahlmilouz.sandouk.data.FundSettings
 import com.ahlmilouz.sandouk.util.Fmt
 import com.ahlmilouz.sandouk.util.todayEpochDay
 import kotlinx.coroutines.launch
@@ -46,8 +48,13 @@ fun SettingsScreen(state: FundState, vm: FundViewModel, nav: NavController) {
     val s = state.settings
     var name by rememberSaveable { mutableStateOf(s.fundName) }
     var currency by rememberSaveable { mutableStateOf(s.currency) }
-    var fee by rememberSaveable { mutableStateOf(if (s.defaultFee > 0) s.defaultFee.toString() else "") }
+    var fee by rememberSaveable { mutableStateOf(feeText(s.defaultFee)) }
     var start by rememberSaveable { mutableIntStateOf(s.startPeriod) }
+    // The settings the fields were filled from. When the sheet sends other ones
+    // (a download, a sync), the fields must follow, or «حفظ» would send the old values back.
+    var base by remember { mutableStateOf(s) }
+    var sheetChanged by remember { mutableStateOf(false) }
+    var startConfirm by remember { mutableStateOf<FundSettings?>(null) }
     var restoreConfirm by remember { mutableStateOf(false) }
     val sync by vm.syncStatus.collectAsStateWithLifecycle()
     var linkUrl by rememberSaveable { mutableStateOf("") }
@@ -58,6 +65,45 @@ fun SettingsScreen(state: FundState, vm: FundViewModel, nav: NavController) {
 
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+
+    fun untouched() = name == base.fundName && currency == base.currency && fee == feeText(base.defaultFee) && start == base.startPeriod
+
+    fun fillFrom(n: FundSettings) {
+        name = n.fundName
+        currency = n.currency
+        fee = feeText(n.defaultFee)
+        start = n.startPeriod
+        base = n
+        sheetChanged = false
+    }
+
+    LaunchedEffect(s) {
+        if (s == base) return@LaunchedEffect
+        if (untouched()) fillFrom(s) else sheetChanged = true
+    }
+
+    fun saveSettings() {
+        if (sync.state == SyncState.SYNCING) return toast("انتظر حتى تنتهي المزامنة ثم احفظ")
+        if (sync.state != SyncState.OFF && sync.lastSync == 0L) {
+            return toast("لم تكتمل المزامنة الأولى مع الجدول بعد. اضغط «مزامنة الآن» ثم أعد المحاولة.")
+        }
+        if (s != base) {
+            fillFrom(s)
+            return toast("تغيّرت الإعدادات في الجدول بعد فتح هذه الشاشة، فوُضعت قيمها الحالية في الحقول. راجعها ثم احفظ من جديد.")
+        }
+        val f = if (fee.isBlank()) 0L else fee.toAmount()
+        if (name.isBlank() || currency.isBlank() || f == null || f < 0) return toast("تحقق من الحقول")
+        val next = s.copy(fundName = name.trim(), currency = currency.trim(), defaultFee = f, startPeriod = start)
+        when {
+            next == s -> toast("لا يوجد تغيير للحفظ")
+            next.startPeriod != s.startPeriod -> startConfirm = next
+            else -> {
+                vm.updateSettings(next)
+                base = next
+                toast("تم الحفظ")
+            }
+        }
+    }
     val stamp = Fmt.date(todayEpochDay()).replace("/", "-")
 
     fun link(upload: Boolean) {
@@ -113,18 +159,17 @@ fun SettingsScreen(state: FundState, vm: FundViewModel, nav: NavController) {
             )
             Text("شهر بداية الصندوق (تُحسب المتأخرات ابتداءً منه)")
             Card { PeriodSelector(start, { start = it }, Modifier.fillMaxWidth()) }
-            Button(
-                onClick = {
-                    val f = if (fee.isBlank()) 0L else fee.toAmount()
-                    if (name.isBlank() || currency.isBlank() || f == null || f < 0) {
-                        toast("تحقق من الحقول")
-                    } else {
-                        vm.updateSettings(s.copy(fundName = name.trim(), currency = currency.trim(), defaultFee = f, startPeriod = start))
-                        toast("تم الحفظ")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("حفظ الإعدادات") }
+            if (sheetChanged) {
+                Text(
+                    "تغيّرت الإعدادات في الجدول بعد فتح هذه الشاشة. لن يُحفظ شيء قبل أن تراجع القيم الجديدة.",
+                    color = ExpenseColor,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(onClick = { fillFrom(s) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("عرض إعدادات الجدول")
+                }
+            }
+            Button(onClick = { saveSettings() }, modifier = Modifier.fillMaxWidth()) { Text("حفظ الإعدادات") }
 
             HorizontalDivider()
             Text("الربط مع Google Sheets", fontWeight = FontWeight.Bold)
@@ -192,6 +237,27 @@ fun SettingsScreen(state: FundState, vm: FundViewModel, nav: NavController) {
         }
     }
 
+    startConfirm?.let { next ->
+        ConfirmDialog(
+            title = "تغيير شهر بداية الصندوق",
+            text = "سيتغيّر شهر بداية حساب المتأخرات من ${Fmt.period(s.startPeriod)} إلى ${Fmt.period(next.startPeriod)}. " +
+                "هذا يعيد حساب متأخرات كل الأعضاء" + (if (sync.state != SyncState.OFF) " في التطبيق وفي الجدول" else "") + ". هل أنت متأكد؟",
+            confirmLabel = "تغيير",
+            onConfirm = {
+                // the sheet may have changed while the dialog was open
+                if (s != base) {
+                    fillFrom(s)
+                    toast("تغيّرت الإعدادات في الجدول، فلم يُحفظ شيء. راجع القيم ثم احفظ من جديد.")
+                } else {
+                    vm.updateSettings(next)
+                    base = next
+                    toast("تم الحفظ")
+                }
+            },
+            onDismiss = { startConfirm = null },
+        )
+    }
+
     if (restoreConfirm) {
         ConfirmDialog(
             title = "استعادة نسخة احتياطية",
@@ -239,3 +305,5 @@ fun SettingsScreen(state: FundState, vm: FundViewModel, nav: NavController) {
         )
     }
 }
+
+private fun feeText(fee: Long) = if (fee > 0) fee.toString() else ""

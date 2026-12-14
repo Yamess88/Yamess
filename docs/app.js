@@ -636,7 +636,57 @@ const FORM_SCREENS = ['txn', 'member-edit', 'settings', 'pay'];
 
 function renderSafe() {
   // Do not wipe a form the user is typing in.
-  if (FORM_SCREENS.includes(route().parts[0])) updateStatus(); else render();
+  const screen = route().parts[0];
+  if (screen === 'settings') refreshSettingsForm();
+  if (FORM_SCREENS.includes(screen)) updateStatus(); else render();
+}
+
+/* ------------------------------------------------- settings form guard */
+
+/** The settings the open settings form was filled from (null when it is not open). */
+let SETTINGS_BASE = null;
+const SETTINGS_KEYS = ['fundName', 'currency', 'defaultFee', 'startPeriod'];
+
+function sameSettings(a, b) {
+  return !!a && !!b && SETTINGS_KEYS.every((k) => String(a[k] === undefined || a[k] === null ? '' : a[k]) === String(b[k] === undefined || b[k] === null ? '' : b[k]));
+}
+
+/** What the form holds now, in the shape of stored settings. */
+function settingsInForm(form) {
+  const feeText = form.defaultFee.value.trim();
+  return {
+    fundName: form.fundName.value.trim(),
+    currency: form.currency.value.trim(),
+    defaultFee: feeText ? toAmount(feeText) : 0,
+    startPeriod: isoToP(form.startPeriod.value),
+  };
+}
+
+function fillSettingsForm(form, s) {
+  form.fundName.value = s.fundName || '';
+  form.currency.value = s.currency || '';
+  form.defaultFee.value = s.defaultFee || '';
+  form.startPeriod.value = pToIso(s.startPeriod);
+  refreshPick(form.startPeriod);
+  SETTINGS_BASE = Object.assign({}, s);
+}
+
+/**
+ * The sheet's settings arrived while the settings screen is open: show them,
+ * unless the user already started editing; then warn instead of wiping the edits.
+ */
+function refreshSettingsForm() {
+  const M = model();
+  const form = $('[data-form="settings"]');
+  if (!form) { if (M) render(); return; } // first download: the screen had no settings yet
+  if (!M || sameSettings(M.st, SETTINGS_BASE)) return;
+  const box = form.querySelector('[data-err]');
+  if (sameSettings(settingsInForm(form), SETTINGS_BASE)) {
+    fillSettingsForm(form, M.st);
+    if (box) box.innerHTML = '<span class="ok">حُدّثت الحقول بإعدادات الجدول ✓</span>';
+  } else if (box) {
+    box.textContent = 'تغيّرت الإعدادات في الجدول بعد فتح هذه الشاشة. لن يُحفظ شيء قبل أن تراجع القيم الجديدة.';
+  }
 }
 
 function render() {
@@ -1299,6 +1349,7 @@ const SCREENS = {
           <button class="btn block">حفظ الإعدادات</button>
         </form>` : ''}
         ${installHint(true)}`,
+      after() { SETTINGS_BASE = s ? Object.assign({}, s) : null; },
     };
   },
 };
@@ -1378,7 +1429,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v18 • ' + navigator.userAgent);
+  line('app v19 • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -1745,12 +1796,27 @@ const FORMS = {
     else savedToast('حُفظ ' + TYPES[type] + ' ' + money(amount) + ' ✓', [op]);
   },
   settings(form, err) {
-    const fee = form.defaultFee.value.trim() ? toAmount(form.defaultFee.value) : 0;
-    const startPeriod = isoToP(form.startPeriod.value);
-    if (!form.fundName.value.trim() || !form.currency.value.trim() || !(fee >= 0) || !startPeriod) return err('تحقق من الحقول');
-    write({ op: 'settings', data: {
-      fundName: form.fundName.value.trim(), currency: form.currency.value.trim(), defaultFee: fee, startPeriod,
-    } });
+    const M = model();
+    if (!M) return err('لا توجد بيانات بعد');
+    const cur = M.st;
+    if (S.url && !S.lastSync) return err('لم تكتمل المزامنة الأولى مع الجدول بعد. اضغط «مزامنة الآن» ثم أعد المحاولة.');
+    // the sheet changed after this screen was filled: never send the old values back over it
+    if (!sameSettings(cur, SETTINGS_BASE)) {
+      fillSettingsForm(form, cur);
+      return err('تغيّرت الإعدادات في الجدول بعد فتح هذه الشاشة، فوُضعت قيمها الحالية في الحقول. راجعها ثم اضغط «حفظ» من جديد.');
+    }
+    const next = settingsInForm(form);
+    if (!next.fundName || !next.currency || !(next.defaultFee >= 0) || !next.startPeriod) return err('تحقق من الحقول');
+    if (sameSettings(next, cur)) {
+      form.querySelector('[data-err]').innerHTML = '<span class="ok">لا يوجد تغيير للحفظ</span>';
+      return;
+    }
+    if (next.startPeriod !== cur.startPeriod && !ask('سيتغيّر شهر بداية حساب المتأخرات من ' + fmtP(cur.startPeriod) + ' إلى ' + fmtP(next.startPeriod)
+      + '.\nهذا يعيد حساب متأخرات كل الأعضاء في التطبيق وفي الجدول.\nهل أنت متأكد؟')) {
+      return err('أُلغي الحفظ');
+    }
+    write({ op: 'settings', data: Object.assign({}, cur, next) });
+    SETTINGS_BASE = Object.assign({}, cur, next);
     err('');
     form.querySelector('[data-err]').innerHTML = '<span class="ok">تم الحفظ ✓</span>';
   },
