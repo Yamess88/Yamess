@@ -94,7 +94,7 @@ fun MonthScreen(state: FundState, nav: NavController) {
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "دفع ${summary.paidCount} من ${summary.rows.size} • المتبقي ${summary.unpaid.size}",
+                            "دفع ${summary.paidCount} من ${summary.count} • المتبقي ${summary.unpaid.size}",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

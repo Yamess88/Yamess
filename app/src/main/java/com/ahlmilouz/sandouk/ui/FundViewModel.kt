@@ -147,7 +147,8 @@ class FundViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun enqueue(op: String, data: JSONObject? = null, id: Long? = null, opId: String = UUID.randomUUID().toString()) {
         if (!syncStore.linked) return
-        val o = JSONObject().put("op", op).put("opId", opId)
+        // «السجل» in the sheet: who recorded it, from which app
+        val o = JSONObject().put("op", op).put("opId", opId).put("by", syncStore.by).put("src", "أندرويد")
         if (data != null) o.put("data", data)
         if (id != null) o.put("id", id)
         syncStore.enqueue(o)
@@ -320,6 +321,12 @@ class FundViewModel(app: Application) : AndroidViewModel(app) {
                 _sync.value = SyncStatus()
             }
         }
+    }
+
+    val recorderName: String get() = syncStore.by
+
+    fun setRecorderName(name: String) {
+        syncStore.by = name.trim().replace(Regex("\\s+"), " ").take(40)
     }
 
     fun syncNow() {

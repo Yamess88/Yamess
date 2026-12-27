@@ -209,4 +209,23 @@ fun shareText(context: Context, text: String) {
     context.startActivity(Intent.createChooser(send, "مشاركة"))
 }
 
-fun String.toAmount(): Long? = trim().replace(",", "").replace(" ", "").toLongOrNull()
+/** Arabic and Persian digits as Latin ones: «٥٠٠» → «500». */
+fun String.latinDigits(): String = map { c ->
+    when (c) {
+        in '\u0660'..'\u0669' -> '0' + (c - '\u0660')
+        in '\u06F0'..'\u06F9' -> '0' + (c - '\u06F0')
+        else -> c
+    }
+}.joinToString("")
+
+private val THOUSANDS_DOT = Regex("^\\d{1,3}(\\.\\d{3})+$")
+
+/** «1,500»، «1 500»، «١٬٥٠٠» and «1.500» are all one thousand five hundred. */
+fun String.toAmount(): Long? {
+    var t = latinDigits().replace(Regex("[\\s,\u00A0\u202F\u066C\u060C]"), "").replace('\u066B', '.')
+    if (THOUSANDS_DOT.matches(t)) t = t.replace(".", "")
+    if (t.isEmpty()) return null
+    t.toLongOrNull()?.let { return it }
+    val d = t.toDoubleOrNull() ?: return null
+    return if (d.isFinite()) Math.round(d) else null
+}

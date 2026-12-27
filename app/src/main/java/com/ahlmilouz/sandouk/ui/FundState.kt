@@ -34,7 +34,9 @@ data class MonthRow(val member: Member, val paid: Long, val due: Long, val exemp
 data class MonthSummary(val period: Int, val rows: List<MonthRow>) {
     val expected: Long get() = rows.sumOf { it.due }
     val collected: Long get() = rows.sumOf { it.paid }
-    val paidCount: Int get() = rows.count { it.isPaid }
+    /** Members who owe this month (an exempt member is not counted, neither as paid nor as owing). */
+    val count: Int get() = rows.count { !it.exempt }
+    val paidCount: Int get() = rows.count { !it.exempt && it.isPaid }
     val unpaid: List<MonthRow> get() = rows.filter { !it.isPaid && it.due > 0 }
 }
 
@@ -170,8 +172,9 @@ data class FundState(
     /** Latest month with a payment, or 0. */
     fun lastPaid(m: Member): Int = lastPaidById[m.id] ?: 0
 
-    /** Where a new payment starts: the month after the last one paid (or that month, if partly paid). */
+    /** Where a new payment starts: the oldest month still owed, else the month after the last one paid. */
     fun payFrom(m: Member): Int {
+        stats(m).unpaidPeriods.firstOrNull()?.let { return it }
         val last = lastPaid(m)
         if (last == 0) return memberStart(m)
         val p = if (paidFor(m.id, last) < feeAt(m, last)) last else last.nextPeriod()
@@ -375,7 +378,7 @@ data class FundState(
         }
         sb.appendLine()
         sb.appendLine("📅 اشتراكات ${Fmt.period(p)}: ${money(month.collected)} من ${money(month.expected)}")
-        val paid = month.rows.filter { it.isPaid }
+        val paid = month.rows.filter { it.isPaid && !it.exempt }
         if (paid.isNotEmpty()) {
             sb.appendLine("✅ دفعوا (${paid.size}): " + paid.joinToString("، ") { it.member.name })
         }
@@ -479,7 +482,7 @@ data class FundState(
         val mo = monthSummary(p)
         val lines = mutableListOf(
             "📋 اشتراكات ${Fmt.period(p)} — ${settings.fundName}",
-            "دفع ${mo.paidCount} من ${mo.rows.size} • المحصّل ${money(mo.collected)} من ${money(mo.expected)}",
+            "دفع ${mo.paidCount} من ${mo.count} • المحصّل ${money(mo.collected)} من ${money(mo.expected)}",
             "",
         )
         if (mo.unpaid.isNotEmpty()) {

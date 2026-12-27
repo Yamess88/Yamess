@@ -62,6 +62,8 @@ fun SettingsScreen(state: FundState, vm: FundViewModel, nav: NavController) {
     var busy by remember { mutableStateOf(false) }
     var sheetInfo by remember { mutableStateOf<SheetInfo?>(null) }
     var unlinkConfirm by remember { mutableStateOf(false) }
+    var recorder by rememberSaveable { mutableStateOf(vm.recorderName) }
+    var savedName by remember { mutableStateOf(vm.recorderName) }
 
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
@@ -207,6 +209,31 @@ fun SettingsScreen(state: FundState, vm: FundViewModel, nav: NavController) {
                 ) { Text(if (busy) "جارٍ الاتصال…" else "اختبار الاتصال والربط") }
             } else {
                 Text(syncLine(sync), style = MaterialTheme.typography.bodyMedium)
+                Text("اسمك في السجل", fontWeight = FontWeight.Bold)
+                Text(
+                    "يُكتب مع كل عملية تسجّلها من هذا الهاتف، في ورقة «السجل» بالجدول.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    recorder, { recorder = it.take(40) },
+                    label = { Text("الاسم (مثلاً: بدنح)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                if (savedName.isBlank()) {
+                    Text("لم يُكتب اسم بعد: العمليات من هذا الهاتف تظهر في السجل بلا اسم.", color = ExpenseColor, style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (recorder.isBlank()) return@OutlinedButton toast("اكتب اسمك")
+                        vm.setRecorderName(recorder)
+                        recorder = vm.recorderName
+                        savedName = vm.recorderName
+                        toast("حُفظ: العمليات القادمة من هذا الهاتف ستُسجَّل باسم $recorder")
+                    },
+                    enabled = recorder.trim() != savedName,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("حفظ الاسم") }
                 if (sync.warnings.isNotEmpty()) {
                     Text("ملاحظات على أسطر في الجدول (لم تدخل التطبيق حتى تُصحَّح):", color = ExpenseColor)
                     sync.warnings.take(15).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }

@@ -261,7 +261,7 @@ fun YearGrid(state: FundState, m: Member, year: Int, onYear: (Int) -> Unit, onPa
 
 /** Digits for wa.me, with Mauritania's 222 added to 8-digit numbers; empty if it is no phone number. */
 fun waPhone(phone: String): String {
-    var d = phone.filter { it.isDigit() }
+    var d = phone.latinDigits().filter { it.isDigit() }
     if (d.startsWith("00")) d = d.drop(2)
     if (d.length == 8) d = "222$d"
     return if (d.length >= 10) d else ""

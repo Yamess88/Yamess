@@ -26,6 +26,11 @@ class SyncStore(context: Context) {
         get() = prefs.getLong("lastSync", 0)
         set(v) = prefs.edit().putLong("lastSync", v).apply()
 
+    /** The name written with each change in the sheet's «السجل». Kept when the link is undone. */
+    var by: String
+        get() = prefs.getString("by", "") ?: ""
+        set(v) = prefs.edit().putString("by", v).apply()
+
     val linked: Boolean get() = url.isNotBlank()
 
     @Synchronized
@@ -71,7 +76,8 @@ class SyncStore(context: Context) {
 
     @Synchronized
     fun clear() {
-        prefs.edit().clear().commit()
+        val name = by
+        prefs.edit().clear().putString("by", name).commit()
     }
 }
 
