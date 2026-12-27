@@ -60,6 +60,11 @@ const SETTING_ROWS = [
 ];
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 const DONE_OPS_LIMIT = 400;
+// «السجل»: who recorded, changed or deleted what, and when. Lines are only ever added.
+const T_LOG = 'السجل';
+const LOG_HEADERS = ['الوقت', 'المصدر', 'بواسطة', 'العملية', 'النوع', 'العضو', 'عن شهر', 'المبلغ', 'التفاصيل', 'المعرف'];
+const LOG_SEND = 300; // the latest lines sent to the apps
+let EDITOR_ = ''; // who edited a file by hand, when Google says so
 
 /* ------------------------------------------------------------------ web app */
 
@@ -212,7 +217,8 @@ function cleanManager_(mgr) {
 }
 
 /** Trigger: every 5 minutes, and after any edit in either file. */
-function syncNow() {
+function syncNow(e) {
+  EDITOR_ = editorOf_(e);
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return;
   try {
@@ -245,7 +251,7 @@ function load_() {
   const ss = ss_();
   const tz = ss.getSpreadsheetTimeZone();
   const today = toEpochDay_(new Date(), tz);
-  const db = { tz: tz, today: today, dirty: false, settingsDirty: false, warnings: [], members: [], txnRows: [] };
+  const db = { tz: tz, today: today, dirty: false, settingsDirty: false, warnings: [], members: [], txnRows: [], log: [] };
   db.settings = readSettings_(db);
 
   // members
@@ -342,6 +348,7 @@ function serialize_(db) {
     settings: { fundName: s.fundName, currency: s.currency, defaultFee: s.defaultFee, startPeriod: s.startPeriod, fyStart: s.fyStart },
     members: db.members,
     transactions: validTxns_(db),
+    log: readLog_(db),
   };
 }
 
@@ -360,6 +367,8 @@ function applyOp_(db, op, idMap, done) {
   }
   let result = 0;
   const d = op.data || {};
+  const src = str_(op.src) || 'التطبيق';
+  const by = norm_(op.by).slice(0, 40);
   switch (op.op) {
     case 'member': {
       let id = d.id;
@@ -373,6 +382,7 @@ function applyOp_(db, op, idMap, done) {
         active: d.active !== false, joinedEpochDay: d.joinedEpochDay, notes: str_(d.notes),
       };
       const i = db.members.findIndex(function (x) { return x.id === id; });
+      const oldM = i >= 0 ? db.members[i] : null;
       const nowP = periodOfDay_(db.today);
       if (Array.isArray(d.fees) && d.fees.length) {
         m.fees = normFees_(d.fees);
@@ -385,6 +395,7 @@ function applyOp_(db, op, idMap, done) {
       }
       m.monthlyFee = feeAt_(m, nowP);
       if (i >= 0) db.members[i] = m; else db.members.push(m);
+      logMember_(db, src, by, oldM, m);
       if (id > db.maxM) db.maxM = id;
       result = id;
       break;
@@ -406,14 +417,19 @@ function applyOp_(db, op, idMap, done) {
         period: d.period === undefined ? null : d.period, category: str_(d.category), note: str_(d.note),
       };
       const i = db.txnRows.findIndex(function (x) { return x.t && x.t.id === id; });
+      const old = i >= 0 ? db.txnRows[i].t : null;
       if (i >= 0) db.txnRows[i] = { t: t }; else db.txnRows.push({ t: t });
+      if (!old) logTxn_(db, src, by, 'إضافة', t, '');
+      else if (txnText_(old) !== txnText_(t)) logTxn_(db, src, by, 'تعديل', t, 'كان: ' + txnText_(old, db));
       if (id > db.maxT) db.maxT = id;
       result = id;
       break;
     }
     case 'deleteTxn': {
       const id = resolveId_(op.id, idMap, done);
+      const gone = db.txnRows.filter(function (x) { return x.t && x.t.id === id; })[0];
       db.txnRows = db.txnRows.filter(function (x) { return !(x.t && x.t.id === id); });
+      if (gone) logTxn_(db, src, by, 'حذف', gone.t, '');
       break;
     }
     case 'deleteMember': {
@@ -421,16 +437,22 @@ function applyOp_(db, op, idMap, done) {
       if (validTxns_(db).some(function (t) { return t.memberId === id; })) {
         db.warnings.push('لم يُحذف عضو له عمليات مسجلة');
       } else {
+        const goneM = db.members.filter(function (m) { return m.id === id; })[0];
         db.members = db.members.filter(function (m) { return m.id !== id; });
+        if (goneM) logMember_(db, src, by, goneM, null);
       }
       break;
     }
     case 'settings': {
+      const before = settingsText_(db.settings);
       db.settings.fundName = str_(d.fundName) || db.settings.fundName;
       db.settings.currency = str_(d.currency) || db.settings.currency;
       db.settings.defaultFee = num_(d.defaultFee) || 0;
       db.settings.startPeriod = num_(d.startPeriod) || db.settings.startPeriod;
       db.settingsDirty = true;
+      if (settingsText_(db.settings) !== before) {
+        db.log.push([new Date(), src, by, 'تعديل الإعدادات', '', '', '', '', 'كان: ' + before + ' ← صار: ' + settingsText_(db.settings), '']);
+      }
       break;
     }
     case 'replaceAll': {
@@ -483,6 +505,7 @@ function save_(db) {
   }
 
   if (db.settingsDirty || db.dirty) writeSettings_(db.settings);
+  appendLog_(db);
 }
 
 function writeTable_(sh, rows, ncols, colors) {
@@ -1303,21 +1326,30 @@ function union_() {
 function setAppMonth_(st, member, p, v) {
   const db = st.db;
   if (!member) return;
-  let day = null, note = '';
+  let day = null, note = '', was = null;
   db.txnRows = db.txnRows.filter(function (x) {
     const t = x.t;
     if (!t || t.memberId !== member.id || t.period !== p || (t.type !== 'CONTRIBUTION' && t.type !== 'EXEMPTION')) return true;
     if (t.type === 'CONTRIBUTION' && (day === null || t.epochDay < day)) { day = t.epochDay; note = t.note; }
+    if (t.type === 'EXEMPTION') { if (was === null) was = 'E'; } else was = (typeof was === 'number' ? was : 0) + t.amount;
     return false;
   });
+  const shown = function (v) { return v === 'E' ? 'معفى' : String(v); };
   if (day === null) day = Math.min(dayFromYmd_(Math.floor(p / 100), p % 100, 1), db.today);
+  const fromFile = 'ملف المسيّر';
   if (v !== null) {
-    db.txnRows.push({
-      t: {
-        id: ++db.maxT, type: v === 'E' ? 'EXEMPTION' : 'CONTRIBUTION', amount: v === 'E' ? 0 : v,
-        epochDay: day, memberId: member.id, period: p, category: '', note: v === 'E' ? '' : note,
-      },
-    });
+    const t = {
+      id: ++db.maxT, type: v === 'E' ? 'EXEMPTION' : 'CONTRIBUTION', amount: v === 'E' ? 0 : v,
+      epochDay: day, memberId: member.id, period: p, category: '', note: v === 'E' ? '' : note,
+    };
+    db.txnRows.push({ t: t });
+    if (was === null) logTxn_(db, fromFile, EDITOR_, 'إضافة', t, '');
+    else if (shown(was) !== shown(v)) logTxn_(db, fromFile, EDITOR_, 'تعديل', t, 'كان: ' + shown(was));
+  } else if (was !== null) {
+    logTxn_(db, fromFile, EDITOR_, 'حذف', {
+      id: '', type: was === 'E' ? 'EXEMPTION' : 'CONTRIBUTION', amount: was === 'E' ? 0 : was,
+      epochDay: day, memberId: member.id, period: p, category: '', note: '',
+    }, '');
   }
   st.changed = true;
 }
@@ -1328,9 +1360,9 @@ function setAppItems_(st, type, k, delta) {
   const amount = Number(parts[0]), text = parts.slice(1, parts.length - 1).join('|'), day = Number(parts[parts.length - 1]);
   if (delta > 0) {
     for (let i = 0; i < delta; i++) {
-      db.txnRows.push({
-        t: { id: ++db.maxT, type: type, amount: amount, epochDay: day, memberId: null, period: null, category: text, note: '' },
-      });
+      const t = { id: ++db.maxT, type: type, amount: amount, epochDay: day, memberId: null, period: null, category: text, note: '' };
+      db.txnRows.push({ t: t });
+      logTxn_(db, 'ملف المسيّر', EDITOR_, 'إضافة', t, '');
     }
   } else if (delta < 0) {
     const names = {};
@@ -1338,7 +1370,7 @@ function setAppItems_(st, type, k, delta) {
     let left = -delta;
     for (let i = db.txnRows.length - 1; i >= 0 && left > 0; i--) {
       const t = db.txnRows[i].t;
-      if (t && t.type === type && factKey_(st, t, names) === k) { db.txnRows.splice(i, 1); left--; }
+      if (t && t.type === type && factKey_(st, t, names) === k) { db.txnRows.splice(i, 1); left--; logTxn_(db, 'ملف المسيّر', EDITOR_, 'حذف', t, ''); }
     }
   }
   st.changed = true;
@@ -1738,4 +1770,91 @@ function weeklyBackup() {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ------------------------------------------------------------------ the log */
+
+/** The name part of the editor's address, when an edit trigger gives one (it often does not). */
+function editorOf_(e) {
+  try {
+    const u = e && e.user;
+    const mail = u ? String(typeof u.getEmail === 'function' ? u.getEmail() : u.email || u) : '';
+    return mail.split('@')[0].slice(0, 40);
+  } catch (err) {
+    return '';
+  }
+}
+
+function memberName_(db, id) {
+  const m = db.members.filter(function (x) { return x.id === id; })[0];
+  return m ? m.name : '';
+}
+
+/** «500 • 01/12/2026 • عن 2026-12 • بند • ملاحظة»: what a change is compared on. */
+function txnText_(t, db) {
+  const parts = [t.type === 'EXEMPTION' ? 'معفى' : String(t.amount)];
+  if (t.epochDay !== null && t.epochDay !== undefined) {
+    const d = new Date(t.epochDay * 86400000);
+    parts.push(pad_(d.getUTCDate()) + '/' + pad_(d.getUTCMonth() + 1) + '/' + d.getUTCFullYear());
+  }
+  if (t.period) parts.push('عن ' + periodText_(t.period));
+  if (t.category) parts.push(t.category);
+  if (t.note) parts.push(t.note);
+  if (t.memberId) parts.push(db ? memberName_(db, t.memberId) : '#' + t.memberId);
+  return parts.join(' • ');
+}
+
+function logTxn_(db, src, by, action, t, details) {
+  db.log.push([
+    new Date(), src, by || '', action, TYPES[t.type] || t.type, t.memberId ? memberName_(db, t.memberId) : '',
+    t.period ? periodText_(t.period) : '', t.type === 'EXEMPTION' ? '' : t.amount,
+    [t.category, t.note, details].filter(function (x) { return x; }).join(' — '), t.id || '',
+  ]);
+}
+
+function logMember_(db, src, by, before, after) {
+  const show = function (m) {
+    return 'الاسم ' + m.name + '، الهاتف ' + (m.phone || '—') + '، الاشتراك ' + m.monthlyFee + (m.active ? '' : '، موقوف');
+  };
+  let action, details;
+  if (!before) { action = 'عضو جديد'; details = show(after); }
+  else if (!after) { action = 'حذف عضو'; details = show(before); }
+  else {
+    if (show(before) === show(after) && feesText_(before.fees) === feesText_(after.fees)) return;
+    action = 'تعديل عضو';
+    details = 'كان: ' + show(before) + ' ← صار: ' + show(after);
+    if (feesText_(before.fees) !== feesText_(after.fees)) details += ' (سجل الاشتراك: ' + feesText_(after.fees) + ')';
+  }
+  const m = after || before;
+  db.log.push([new Date(), src, by || '', action, 'عضو', m.name, '', m.monthlyFee, details, m.id]);
+}
+
+function settingsText_(s) {
+  return s.fundName + '، ' + s.currency + '، الاشتراك الافتراضي ' + s.defaultFee + '، بداية المتأخرات ' + periodText_(s.startPeriod);
+}
+
+function appendLog_(db) {
+  if (!db.log.length) return;
+  const sh = sheet_(T_LOG, LOG_HEADERS);
+  const start = Math.max(sh.getLastRow(), 1) + 1;
+  sh.getRange(start, 1, db.log.length, LOG_HEADERS.length).setValues(db.log);
+  sh.getRange(start, 1, db.log.length, 1).setNumberFormat('dd/mm/yyyy hh:mm');
+  sh.getRange(start, 7, db.log.length, 1).setNumberFormat('@');
+  db.log = [];
+}
+
+/** The latest lines, newest first, for the apps. */
+function readLog_(db) {
+  const sh = ss_().getSheetByName(T_LOG);
+  if (!sh) return [];
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const n = Math.min(LOG_SEND, last - 1);
+  return sh.getRange(last - n + 1, 1, n, LOG_HEADERS.length).getValues().reverse().map(function (r) {
+    return {
+      at: r[0] instanceof Date ? r[0].getTime() : 0, src: str_(r[1]), by: str_(r[2]), action: str_(r[3]),
+      type: str_(r[4]), member: str_(r[5]), period: toPeriod_(r[6], db.tz), amount: num_(r[7]) || 0,
+      text: str_(r[8]), id: num_(r[9]) || null,
+    };
+  });
 }

@@ -5,7 +5,7 @@
  * queues changes while offline and syncs with the same Apps Script web app as the Android app.
  */
 
-const APP_VERSION = 'v20';
+const APP_VERSION = 'v21';
 const LS_KEY = 'miloud-pwa-v1';
 const TYPES = { CONTRIBUTION: 'اشتراك', DONATION: 'تبرع', EXPENSE: 'مصروف', EXEMPTION: 'إعفاء' };
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
@@ -15,7 +15,7 @@ const POLL_MS = 45000;
 /* ------------------------------------------------------------ storage */
 
 function defaults() {
-  return { url: '', key: '', hash: '', data: null, outbox: [], lastSync: 0, warnings: [] };
+  return { url: '', key: '', hash: '', data: null, outbox: [], lastSync: 0, warnings: [], by: '' };
 }
 let S = (() => {
   try {
@@ -419,6 +419,9 @@ function applyLocal(op) {
 
 function write(op) {
   op.opId = uuid();
+  // «السجل» in the sheet: who recorded it, from which app
+  op.by = S.by || '';
+  op.src = 'آيفون';
   applyLocal(op);
   S.outbox.push(op);
   save();
@@ -868,6 +871,30 @@ function txnRow(M, t) {
     <div class="sub">${esc(sub.join(' • '))}</div></div>${amt}</a>`;
 }
 
+function logWhen(e) {
+  if (!e.at) return '';
+  const d = new Date(e.at);
+  return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function logWho(e) {
+  return (e.by || 'بدون اسم') + ' — ' + (e.src || '');
+}
+function logRow(e, q) {
+  const sub = [logWhen(e), logWho(e)];
+  if (e.period) sub.push('عن ' + fmtP(e.period));
+  const cls = /حذف/.test(e.action) ? 'expense' : /تعديل/.test(e.action) ? 'warn' : 'income';
+  return `<div class="item"${q !== undefined ? ` data-q="${esc(q)}"` : ''}><div class="grow"><div class="title"><span class="${cls}">${esc(e.action)}</span> ${esc([e.type, e.member].filter(Boolean).join(' • '))}</div>
+    <div class="sub wrap">${esc(sub.join(' • '))}</div>${e.text ? `<div class="sub wrap">${esc(e.text)}</div>` : ''}</div>
+    ${e.amount && e.type !== 'عضو' ? `<bdi dir="ltr" class="amt">${esc(fmtN(e.amount))}</bdi>` : ''}</div>`;
+}
+/** Who recorded and changed one operation, from the sheet's log. */
+function historyCard(t) {
+  if (!t) return '';
+  const all = ((S.data && S.data.log) || []).filter((e) => e.id === t.id && e.type !== 'عضو');
+  if (!all.length) return '';
+  return `<div class="card"><h2 style="margin-top:0">سجل هذه العملية</h2><div class="list">${all.map((e) => logRow(e)).join('')}</div></div>`;
+}
+
 let DIAG = null;
 
 const svg = (d) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -1096,6 +1123,7 @@ const SCREENS = {
         <a class="iconbtn" href="#/settings" aria-label="الإعدادات">${ICON.gear}</a>`,
       fab: isNow ? `<a class="fab" href="#/pay">${ICON.plus} استلام اشتراك</a>` : '',
       body: `${installHint()}
+        ${S.url && !S.by ? `<a class="card notice" href="#/settings">✍️ اكتب اسمك في الإعدادات ليظهر مع العمليات التي تسجّلها في «السجل»</a>` : ''}
         ${yearSwitch(M, y, 'home')}
         <div class="hero">
           <div class="hero-label">${isNow ? 'الرصيد الحالي' : 'رصيد نهاية السنة'}</div>
@@ -1433,7 +1461,8 @@ const SCREENS = {
         back: true,
         actions: `<button class="iconbtn" data-act="delete-txn" data-id="${t.id}" aria-label="حذف">${ICON.trash}</button>`,
         body: `<div class="card"><b>${esc(M.names.get(t.memberId) || '')}</b><div>معفى من اشتراك ${esc(fmtP(t.period))}</div>
-          <div class="muted">الإعفاء يكون فقط للأشهر التي سبقت الانتساب. يمكنك حذفه من الزر أعلاه.</div></div>`,
+          <div class="muted">الإعفاء يكون فقط للأشهر التي سبقت الانتساب. يمكنك حذفه من الزر أعلاه.</div></div>
+          ${historyCard(t)}`,
       };
     }
     const types = t ? [type] : ['EXPENSE', 'DONATION'];
@@ -1468,7 +1497,8 @@ const SCREENS = {
         <label class="field"><span>ملاحظة</span><input name="note" value="${esc(t ? t.note : '')}"></label>
         <div class="err" data-err></div>
         <button class="btn block">حفظ</button>
-      </form>`,
+      </form>
+        ${historyCard(t)}`,
       after() {
         const form = $('[data-form="txn"]');
         const upd = () => {
@@ -1477,6 +1507,41 @@ const SCREENS = {
         };
         form.addEventListener('change', upd);
         upd();
+      },
+    };
+  },
+
+  log(M) {
+    const all = ((S.data && S.data.log) || []).slice(0, 300);
+    let last = '';
+    const rows = all.map((e) => {
+      const d = e.at ? new Date(e.at) : null;
+      const day = d ? d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate()) : '';
+      const head = day !== last ? `<div class="item group" data-logday>${esc(day)}</div>` : '';
+      last = day;
+      return head + logRow(e, plain([e.by, e.src, e.action, e.type, e.member, e.text, e.amount, e.period ? fmtP(e.period) : ''].join(' ')));
+    }).join('');
+    return {
+      title: 'سجل التغييرات',
+      back: true,
+      body: `${all.length ? `<input class="search" type="search" enterkeyhint="search" placeholder="بحث: اسم، عضو، مبلغ…" data-search data-logsearch>
+        <p class="muted" style="margin:10px 4px">من سجّل أو عدّل أو حذف، ومتى ومن أين. الأصل في ورقة «السجل» بالجدول ولا يُعدَّل.</p>
+        <div class="list">${rows}</div><div class="item muted hidden" data-none>لا نتائج</div>`
+        : '<div class="card muted">لا شيء في السجل بعد. يبدأ التسجيل بعد تحديث السكربت في الجدول، ويظهر هنا بعد المزامنة.</div>'}`,
+      after() {
+        const input = $('[data-logsearch]');
+        if (!input) return;
+        input.addEventListener('input', () => {
+          const q = plain(input.value.trim());
+          let any = false;
+          document.querySelectorAll('[data-q]').forEach((el) => {
+            const hit = !q || el.dataset.q.includes(q);
+            el.classList.toggle('hidden', !hit);
+            any = any || hit;
+          });
+          document.querySelectorAll('[data-logday]').forEach((el) => el.classList.toggle('hidden', !!q));
+          $('[data-none]').classList.toggle('hidden', any);
+        });
       },
     };
   },
@@ -1505,6 +1570,14 @@ const SCREENS = {
               <button type="button" class="btn block outline" data-act="diag">تشخيص الاتصال</button>
             </form>`}
         </div>
+        ${linked ? `<form class="card" data-form="by">
+          <h2 style="margin-top:0">اسمك في السجل</h2>
+          <p class="muted">يُكتب مع كل عملية تسجّلها من هذا الهاتف، في ورقة «السجل» بالجدول.</p>
+          <label class="field"><span>الاسم</span><input name="by" value="${esc(S.by)}" maxlength="40" autocomplete="name" placeholder="مثلاً: سالم" required></label>
+          <div class="err" data-err></div>
+          <button class="btn block">حفظ الاسم</button>
+          ${s ? `<a class="btn block outline" href="#/log">سجل التغييرات</a>` : ''}
+        </form>` : ''}
         ${s ? `<form class="card" data-form="settings">
           <h2 style="margin-top:0">معلومات الصندوق</h2>
           <label class="field"><span>اسم الصندوق</span><input name="fundName" value="${esc(s.fundName)}" required></label>
@@ -1832,7 +1905,7 @@ const ACTIONS = {
   unlink() {
     const warn = S.outbox.length ? '\nتنبيه: ' + S.outbox.length + ' تغيير لم يُرسل بعد وسيضيع.' : '';
     if (!ask('فك الربط يمسح البيانات من هذا الجهاز (تبقى في الجدول).' + warn)) return;
-    S = defaults();
+    S = Object.assign(defaults(), { by: S.by });
     status.state = 'off';
     save();
     go('#/settings');
@@ -1997,6 +2070,14 @@ const FORMS = {
     ACTIONS.back();
     if (id) toast('حُفظ التعديل ✓');
     else savedToast('حُفظ ' + TYPES[type] + ' ' + money(amount) + ' ✓', [op]);
+  },
+  by(form, err) {
+    const v = form.by.value.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!v) return err('اكتب اسمك');
+    S.by = v;
+    save();
+    err('');
+    form.querySelector('[data-err]').innerHTML = '<span class="ok">حُفظ ✓ — العمليات القادمة من هذا الهاتف ستُسجَّل باسم ' + esc(v) + '</span>';
   },
   settings(form, err) {
     const M = model();

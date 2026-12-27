@@ -1,5 +1,5 @@
 // Offline shell: network first (so updates arrive at once), cache as fallback.
-const CACHE = 'miloud-v20';
+const CACHE = 'miloud-v21';
 const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const SLOW_MS = 4000; // on a weak connection, open from the phone's copy instead of a blank screen
