@@ -5,6 +5,7 @@
  * queues changes while offline and syncs with the same Apps Script web app as the Android app.
  */
 
+const APP_VERSION = 'v20';
 const LS_KEY = 'miloud-pwa-v1';
 const TYPES = { CONTRIBUTION: 'اشتراك', DONATION: 'تبرع', EXPENSE: 'مصروف', EXEMPTION: 'إعفاء' };
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
@@ -23,8 +24,16 @@ let S = (() => {
     return defaults();
   }
 })();
+let saveFailed = false;
+/** Keeps the copy on this phone. A full or blocked storage must not break the screen: warn once and go on. */
 function save() {
-  localStorage.setItem(LS_KEY, JSON.stringify(S));
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify(S));
+    saveFailed = false;
+  } catch (e) {
+    if (!saveFailed) setTimeout(() => toast('ذاكرة المتصفح ممتلئة أو محجوبة: لا تغلق التطبيق قبل اكتمال المزامنة', [], 8000), 0);
+    saveFailed = true;
+  }
 }
 const status = { state: S.url ? 'idle' : 'off', msg: '' };
 
@@ -56,6 +65,9 @@ function periodOfDay(ed) {
 }
 const curPeriod = () => periodOfDay(todayDay());
 // the fund's fiscal year starts in March since March 2024; before that it started in May
+// the fund's old sheets were imported on 13 December 2026: up to this id, the order of ids says nothing
+const IMPORT_LAST_ID = 1718;
+const IMPORT_DAY = Math.round(Date.UTC(2026, 11, 13) / 86400000);
 const FY_SWITCH = 202403;
 const OLD_FY_START = 5;
 const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -64,6 +76,7 @@ function longDate(ed) {
   const d = new Date(ed * DAY);
   return WEEKDAYS[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear();
 }
+const firstDay = (p) => Math.round(Date.UTC(Math.floor(p / 100), (p % 100) - 1, 1) / DAY);
 const nextP = (p) => (p % 100 === 12 ? (Math.floor(p / 100) + 1) * 100 + 1 : p + 1);
 const prevP = (p) => (p % 100 === 1 ? (Math.floor(p / 100) - 1) * 100 + 12 : p - 1);
 const fmtP = (p) => MONTHS[(p % 100) - 1] + ' ' + Math.floor(p / 100);
@@ -72,10 +85,19 @@ function isoToP(s) {
   const m = /^(\d{4})-(\d{2})/.exec(s || '');
   return m ? +m[1] * 100 + +m[2] : null;
 }
+/** The Arabic keyboard types ٠١٢٣ (or ۰۱۲۳): turn them into 0123. */
+const latin = (s) => String(s === null || s === undefined ? '' : s)
+  .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x660))
+  .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x6F0));
 const toAmount = (s) => {
-  const v = Number(String(s || '').replace(/[\s, ]/g, ''));
+  let t = latin(s).replace(/[\s,\u00A0\u202F\u066C\u060C]/g, '').replace(/\u066B/g, '.');
+  if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); // «1.500» is one thousand five hundred
+  const v = t ? Number(t) : NaN;
   return Number.isFinite(v) ? Math.round(v) : NaN;
 };
+/** For searching names: «احمد» finds «أحمد», «فاطمه» finds «فاطمة». */
+const plain = (s) => latin(s).toLowerCase()
+  .replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim();
 /* An expense has one text in the manager's file: «البند — لصالح فلان». */
 const FOR_SEP = ' — لصالح ';
 function splitFor(text) {
@@ -98,6 +120,8 @@ function uuid() {
 }
 const ID_MAP = {};
 const realId = (id) => (ID_MAP[id] !== undefined ? ID_MAP[id] : id);
+/** Order of recording: the sheet's ids grow; ids given on this phone are negative until sent, so they are the newest. */
+const recOrder = (id) => (id < 0 ? 1e15 - id : id);
 const tempId = () => -(Date.now() * 1000 + Math.floor(Math.random() * 1000));
 
 /* -------------------------------------------------------------- model */
@@ -131,7 +155,7 @@ function model() {
   const st = d.settings;
   const fyStart = st.fyStart || 3;
   const members = d.members.slice().sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name, 'ar'));
-  const txns = d.transactions.slice().sort((a, b) => (b.epochDay - a.epochDay) || (b.id - a.id));
+  const txns = d.transactions.slice().sort((a, b) => (b.epochDay - a.epochDay) || (recOrder(b.id) - recOrder(a.id)));
   const paid = new Map();
   const exempt = new Set();
   let income = 0;
@@ -161,7 +185,7 @@ function model() {
   M.fyMonths = (y) => { const out = []; for (let p = fyFirst(y), end = fyFirst(y + 1); p < end; p = nextP(p)) out.push(p); return out; };
   M.fyLabel = (y) => pad(y % 100) + '-' + pad((y + 1) % 100);
   M.fyNow = M.fyOf(curPeriod());
-  const dayOfP = (p) => Math.round(Date.UTC(Math.floor(p / 100), (p % 100) - 1, 1) / DAY);
+  const dayOfP = firstDay;
   M.fyDays = (y) => [dayOfP(fyFirst(y)), dayOfP(fyFirst(y + 1))];
   const years = new Set([M.fyNow, M.fyOf(st.startPeriod)]);
   txns.forEach((t) => years.add(t.period ? M.fyOf(t.period) : M.fyOf(periodOfDay(t.epochDay))));
@@ -177,11 +201,13 @@ function model() {
     });
     return last;
   };
-  // where a new payment starts: the month after the last one paid (or that month, if partly paid)
+  // where a new payment starts: the oldest month still owed, else the month after the last one paid
   M.payFrom = (m) => {
+    const owed = M.stats(m).unpaid;
+    if (owed.length) return owed[0];
     const last = M.lastPaid(m);
     if (!last) return M.start(m);
-    const p = M.paidFor(m.id, last) < feeAt(m, last) ? last : nextP(last);
+    const p = M.need(m, last) > 0 ? last : nextP(last);
     return Math.max(p, M.start(m));
   };
   /** Spreads an amount over the months, oldest first: [[period, amount], …] */
@@ -191,9 +217,8 @@ function model() {
     let p = from;
     for (let i = 0; left > 0 && i < 240; i++, p = nextP(p)) {
       if (M.isExempt(m.id, p)) continue;
-      const fee = feeAt(m, p);
-      if (!(fee > 0)) break;
-      const need = fee - M.paidFor(m.id, p);
+      if (!(feeAt(m, p) > 0)) break;
+      const need = M.need(m, p);
       if (need <= 0) continue;
       const x = Math.min(need, left);
       out.push([p, x]);
@@ -205,40 +230,60 @@ function model() {
     }
     return out;
   };
-  // Like the manager's sheet, a year is settled as a whole: what was paid for any month of a
-  // fiscal year covers that year's months already over, oldest first (600 in February makes up
-  // for 400 in January). Months left uncovered are the unpaid ones.
+  // Like the manager's sheet, a year is settled as a whole: what was paid above a month's fee, or
+  // for months not over yet, makes up for that year's short months, oldest first (600 in February
+  // makes up for 400 in January). A month paid by itself is never listed as unpaid.
+  const memo = new Map();
   M.stats = (m) => {
+    if (memo.has(m)) return memo.get(m);
     const unpaid = [];
+    const short = new Map();
+    const settled = new Set();
     let arrears = 0;
     const end = prevP(curPeriod());
     const s0 = M.start(m);
     for (let y = M.fyOf(s0); s0 <= end && y <= M.fyOf(end); y++) {
       const months = M.fyMonths(y);
-      let pool = months.reduce((a, p) => a + M.paidFor(m.id, p), 0);
+      let extra = 0;
+      const gaps = [];
       months.forEach((p) => {
-        if (p < s0 || p > end) return;
-        const due = M.due(m, p);
-        if (!due) return;
-        const x = Math.min(pool, due);
-        pool -= x;
-        if (x < due) { unpaid.push(p); arrears += due - x; }
+        const got = M.paidFor(m.id, p);
+        const due = p < s0 || p > end ? 0 : M.due(m, p);
+        extra += Math.max(0, got - due);
+        if (got < due) gaps.push([p, due - got]);
+      });
+      gaps.forEach(([p, gap]) => {
+        const x = Math.min(extra, gap);
+        extra -= x;
+        if (x < gap) { unpaid.push(p); short.set(p, gap - x); arrears += gap - x; } else settled.add(p);
       });
     }
     const payments = txns.filter((t) => t.memberId === m.id && isIncome(t));
-    return { unpaid, arrears, payments, total: payments.reduce((a, t) => a + t.amount, 0) };
+    const r = { unpaid, short, settled, arrears, payments, total: payments.reduce((a, t) => a + t.amount, 0) };
+    memo.set(m, r);
+    return r;
+  };
+  /** What is still to pay for one month (0 when exempt, or made up for by other months of its year). */
+  M.need = (m, p) => {
+    if (M.isExempt(m.id, p)) return 0;
+    const st = M.stats(m);
+    if (st.settled.has(p)) return 0;
+    return st.short.has(p) ? st.short.get(p) : Math.max(0, feeAt(m, p) - M.paidFor(m.id, p));
   };
   M.month = (p) => {
     const rows = members
       .map((m) => ({ m, paid: M.paidFor(m.id, p), due: M.due(m, p), exempt: M.isExempt(m.id, p) }))
       .filter((r) => r.due > 0 || r.paid > 0 || r.exempt)
-      .map((r) => Object.assign(r, { isPaid: r.exempt || (r.due > 0 ? r.paid >= r.due : r.paid > 0) }))
+      .map((r) => Object.assign(r, { settled: r.paid < r.due && M.stats(r.m).settled.has(p) }))
+      .map((r) => Object.assign(r, { isPaid: r.exempt || r.settled || (r.due > 0 ? r.paid >= r.due : r.paid > 0) }))
       .sort((a, b) => (a.isPaid - b.isPaid) || a.m.name.localeCompare(b.m.name, 'ar'));
     return {
       p, rows,
       expected: rows.reduce((a, r) => a + r.due, 0),
       collected: rows.reduce((a, r) => a + r.paid, 0),
-      paidCount: rows.filter((r) => r.isPaid).length,
+      // members exempt from this month neither paid nor were asked to
+      count: rows.filter((r) => !r.exempt).length,
+      paidCount: rows.filter((r) => r.isPaid && !r.exempt).length,
       unpaid: rows.filter((r) => !r.isPaid && r.due > 0),
     };
   };
@@ -296,6 +341,33 @@ function model() {
   })();
   M.lateList = () => members.filter((m) => m.active).map((m) => ({ m, st: M.stats(m) })).filter((x) => x.st.arrears > 0)
     .sort((a, b) => b.st.arrears - a.st.arrears || a.m.name.localeCompare(b.m.name, 'ar'));
+
+  /*
+   * The latest payment of each member, newest first. A payment typed in the app has its real date.
+   * One typed in the manager's file only says which month it is for, and the script dates it on the
+   * 1st of that month; if it came after the first import, it was recorded no earlier than the
+   * entries before it, so it is ranked by that and shown without a day.
+   */
+  M.lastPayers = () => {
+    const today = todayDay();
+    const all = txns.filter((t) => t.type === 'CONTRIBUTION' && t.amount > 0 && M.names.has(t.memberId));
+    const rank = new Map();
+    let newest = IMPORT_DAY;
+    txns.slice().sort((a, b) => recOrder(a.id) - recOrder(b.id)).forEach((t) => {
+      const fromFile = !!t.period && t.id > 0 && t.epochDay === dayOfP(t.period);
+      const late = recOrder(t.id) > IMPORT_LAST_ID;
+      if (late && !fromFile && t.epochDay <= today) newest = Math.max(newest, t.epochDay);
+      rank.set(t, { day: Math.min(today, fromFile && late ? Math.max(newest, t.epochDay) : t.epochDay), dated: !fromFile });
+    });
+    const by = new Map();
+    all.sort((a, b) => rank.get(b).day - rank.get(a).day || recOrder(b.id) - recOrder(a.id)).forEach((t) => {
+      const k = rank.get(t);
+      const g = by.get(t.memberId);
+      if (!g) by.set(t.memberId, { m: M.member(t.memberId), day: k.day, dated: k.dated, epochDay: t.epochDay, amount: t.amount, periods: [t.period] });
+      else if (g.day === k.day && g.dated === k.dated && g.epochDay !== undefined && (!k.dated || g.epochDay === t.epochDay)) { g.amount += t.amount; g.periods.push(t.period); }
+    });
+    return [...by.values()].map((g) => Object.assign(g, { periods: [...new Set(g.periods.filter(Boolean))].sort((a, b) => a - b) }));
+  };
   return M;
 }
 
@@ -316,7 +388,7 @@ function report(M) {
     lines.push('⏳ إجمالي المستحقات: ' + money(Y.arrears + Y.before) + (Y.before ? ' (السنة ' + money(Y.arrears) + ' + السنوات السابقة ' + money(Y.before) + ')' : ''));
   }
   lines.push('', '📅 اشتراكات ' + fmtP(p) + ': ' + money(mo.collected) + ' من ' + money(mo.expected));
-  const paid = mo.rows.filter((r) => r.isPaid);
+  const paid = mo.rows.filter((r) => r.isPaid && !r.exempt);
   if (paid.length) lines.push('✅ دفعوا (' + paid.length + '): ' + paid.map((r) => r.m.name).join('، '));
   if (mo.unpaid.length) lines.push('⏳ لم يدفعوا بعد (' + mo.unpaid.length + '): ' + mo.unpaid.map((r) => r.m.name).join('، '));
   const ex = Y.list.filter((t) => t.type === 'EXPENSE').slice(0, 5);
@@ -394,7 +466,7 @@ function hideToast() { const el = document.getElementById('toast'); if (el) el.c
 /** Offers «تراجع» for entries just saved, and holds them back from the sheet meanwhile. */
 function savedToast(msg, ops, more, whereAfterUndo) {
   const actions = (more || []).concat([{ label: 'تراجع', run: () => {
-    if (undo(ops)) { if (whereAfterUndo) go(whereAfterUndo); render(); toast('تم التراجع'); } else toast('أُرسلت إلى الجدول؛ احذفها من سجل العمليات');
+    if (undo(ops)) { if (whereAfterUndo) goInstead(whereAfterUndo); else render(); toast('تم التراجع'); } else toast('أُرسلت إلى الجدول؛ احذفها من سجل العمليات');
   } }]);
   toast(msg, actions, HOLD_MS);
 }
@@ -402,6 +474,7 @@ function savedToast(msg, ops, more, whereAfterUndo) {
 /* --------------------------------------------------------------- sync */
 
 let syncing = false;
+let linking = false; // the link form is testing a link that is not saved yet
 let syncTimer = null;
 
 function scheduleSync() {
@@ -457,6 +530,7 @@ function jsonp(params) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      window.removeEventListener('error', onJsErr);
       window[cb] = () => {};
       el.remove();
       fn(v);
@@ -550,14 +624,34 @@ async function blindPost(req) {
   }
 }
 
-async function sync() {
-  if (!S.url || syncing) return;
+let syncJob = null;
+/** One sync at a time: a second call waits for the one already running. */
+function sync() {
+  if (!S.url || linking) return Promise.resolve();
+  if (!syncJob) syncJob = doSync().finally(() => { syncJob = null; });
+  return syncJob;
+}
+
+/** The sheet gave real numbers to entries made here: use them in the copy on this phone at once. */
+function adoptIds(idMap) {
+  Object.assign(ID_MAP, idMap);
+  if (!S.data) return;
+  S.data.members.forEach((m) => { if (idMap[m.id]) m.id = idMap[m.id]; });
+  S.data.transactions.forEach((t) => {
+    if (idMap[t.id]) t.id = idMap[t.id];
+    if (idMap[t.memberId]) t.memberId = idMap[t.memberId];
+  });
+}
+
+async function doSync() {
+  const mine = S; // «فك الربط» replaces S: an answer that arrives after it must not bring the data back
   syncing = true;
   status.state = 'syncing';
   updateStatus();
   const idMap = {};
   try {
     // 1) send the queued changes, a few per request
+    let unconfirmed = [];
     while (S.outbox.length && Date.now() >= holdUntil) {
       const batch = [];
       for (const op of S.outbox) {
@@ -566,23 +660,31 @@ async function sync() {
       }
       if (batch.length) {
         const r = await callSheet({ payload: JSON.stringify({ key: S.key, ops: batch, noData: true }) });
+        if (S !== mine) return;
         Object.assign(idMap, r.idMap || {});
+        adoptIds(r.idMap || {});
       } else {
         // too big for a link: send everything queued in one POST, so new ids
         // created in it are matched inside the same request
         batch.push(...S.outbox);
         await blindPost({ key: S.key, ops: batch, noData: true });
+        if (S !== mine) return;
+        // its answer cannot be read: keep the entries until the sheet answers the read below
+        // (sending them twice is harmless, the script skips an opId it already has)
+        unconfirmed = batch;
+        break;
       }
       S.outbox = S.outbox.filter((o) => !batch.includes(o));
       S.outbox.forEach((o) => remap(o, idMap));
       save();
     }
-    Object.assign(ID_MAP, idMap);
     const h = location.hash;
     const nh = h.replace(/-\d{6,}/g, (x) => (idMap[x] !== undefined ? String(idMap[x]) : x));
-    if (nh !== h) history.replaceState(null, '', nh);
+    if (nh !== h) history.replaceState(history.state, '', nh);
     // 2) read the sheet
     const r = await callSheet({ payload: JSON.stringify({ key: S.key, hash: S.hash, ops: [] }) });
+    if (S !== mine) return;
+    S.outbox = S.outbox.filter((o) => !unconfirmed.includes(o));
     if (!r.unchanged) {
       S.data = r.data;
       // changes made while the request was on its way
@@ -594,8 +696,9 @@ async function sync() {
     status.state = 'ok';
     status.msg = '';
     save();
-    if (!r.unchanged) renderSafe();
+    if (!r.unchanged || stale) renderSafe();
   } catch (e) {
+    if (S !== mine) return;
     status.state = 'error';
     status.msg = e.message || String(e);
   } finally {
@@ -632,13 +735,37 @@ function route() {
   return { parts: path.split('/').filter(Boolean), q: new URLSearchParams(q || '') };
 }
 const go = (h) => { location.hash = h; };
+/** Like go(), but «رجوع» will not come back to the form that was just saved. */
+const goInstead = (h) => { if (location.hash === h) render(); else location.replace(h); };
 const FORM_SCREENS = ['txn', 'member-edit', 'settings', 'pay'];
 
 function renderSafe() {
   // Do not wipe a form the user is typing in.
   const screen = route().parts[0];
   if (screen === 'settings') refreshSettingsForm();
-  if (FORM_SCREENS.includes(screen)) updateStatus(); else render();
+  // Nor redraw under someone who is searching; the new data shows at the next chance.
+  const box = $('[data-search]');
+  const searching = box && (document.activeElement === box || (screen === 'pay' && box.value.trim()));
+  stale = searching || FORM_SCREENS.includes(screen);
+  if (stale) updateStatus(); else render();
+}
+let stale = false;
+
+/* Scroll: «رجوع» returns to where the list was, a refresh stays where it is, a new screen starts at the top. */
+const SCROLLS = {};
+let shown = null; // {n, path}: the history entry on the screen
+let entryCount = Date.now();
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+function scrollFor() {
+  const path = location.hash.split('?')[0];
+  let n = history.state && history.state.n;
+  const isNew = !n;
+  if (isNew) { n = ++entryCount; history.replaceState({ n }, ''); }
+  if (shown) SCROLLS[shown.n] = window.scrollY;
+  const same = shown && shown.path === path && !FORM_SCREENS.includes(route().parts[0]);
+  const y = shown && shown.n === n || isNew && same ? window.scrollY : isNew ? 0 : SCROLLS[n] || 0;
+  shown = { n, path };
+  return y;
 }
 
 /* ------------------------------------------------- settings form guard */
@@ -689,7 +816,11 @@ function refreshSettingsForm() {
   }
 }
 
+let renderedDay = 0;
 function render() {
+  const scrollY = scrollFor();
+  stale = false;
+  renderedDay = todayDay();
   const r = route();
   const M = model();
   let screen = r.parts[0] || 'home';
@@ -711,7 +842,7 @@ function render() {
   updateStatus();
   if (view.after) view.after();
   document.querySelectorAll('input[name="amount"]').forEach(amountHint);
-  window.scrollTo(0, 0);
+  window.scrollTo(0, scrollY);
 }
 
 /* ------------------------------------------------------------ screens */
@@ -774,7 +905,7 @@ function yearGrid(M, m, y) {
     let cls, note;
     if (M.isExempt(m.id, p)) { cls = 'ex'; note = 'معفى'; }
     else if (p < M.start(m) || !m.active && !paid) { cls = 'na'; note = '—'; }
-    else if (fee > 0 && paid >= fee) { cls = 'ok'; note = '✓'; }
+    else if (fee > 0 && (paid >= fee || M.stats(m).settled.has(p))) { cls = 'ok'; note = '✓'; }
     else if (paid > 0) { cls = 'part'; note = money(paid).split(' ')[0]; }
     else if (p > cur) { cls = 'fut'; note = ''; }
     else if (p === cur && fee > 0) { cls = 'fut'; note = '⏳'; }
@@ -859,12 +990,15 @@ function collectChart(M, y) {
     <div class="bchart">${cols}</div></div>`;
 }
 
+/** 300 → «300», 1500 → «1.5k», 21600 → «22k» */
+const shortN = (v) => (v < 1000 ? String(v) : (v < 10000 ? String(Math.round(v / 100) / 10) : fmtN(Math.round(v / 1000))) + 'k');
+
 /** Twelve bars: the expenses of each month of the year. */
 function expenseChart(M, y, list) {
   const sums = M.fyMonths(y).map((p) => [p, list.filter((t) => periodOfDay(t.epochDay) === p).reduce((a, t) => a + t.amount, 0)]);
   const max = Math.max(1, ...sums.map((x) => x[1]));
   return `<div class="card"><b>المصاريف حسب الشهر</b><div class="bchart exp">${sums.map(([p, v]) => `<div class="bcol${p === curPeriod() ? ' now' : ''}">
-      <span class="bval">${v ? esc(fmtN(Math.round(v / 1000))) + 'k' : ''}</span>
+      <span class="bval">${v ? esc(shortN(v)) : ''}</span>
       <span class="bbar"><span style="height:${v ? Math.max(4, Math.round((v * 100) / max)) : 0}%"></span></span>
       <span class="blab">${esc(MONTHS[(p % 100) - 1])}</span></div>`).join('')}</div></div>`;
 }
@@ -898,6 +1032,22 @@ function avatar(name, big) {
   let h = 0;
   for (const ch of n) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return `<span class="avatar${big ? ' big' : ''}" style="background:${AVATAR_COLORS[h % AVATAR_COLORS.length]}">${esc(n.slice(0, 1))}</span>`;
+}
+
+/** «اليوم»، «أمس»، or the date. */
+function dayText(ed) {
+  const ago = todayDay() - ed;
+  return ago === 0 ? 'اليوم' : ago === 1 ? 'أمس' : fmtDate(ed);
+}
+
+function payerRow(M, g) {
+  const n = g.periods.length;
+  const joined = n > 1 && g.periods.every((p, i) => !i || p === nextP(g.periods[i - 1]));
+  const what = !n ? '' : n === 1 ? 'عن ' + fmtP(g.periods[0])
+    : joined ? 'عن ' + (Math.floor(g.periods[0] / 100) === Math.floor(g.periods[n - 1] / 100) ? MONTHS[(g.periods[0] % 100) - 1] : fmtP(g.periods[0])) + ' – ' + fmtP(g.periods[n - 1]) : 'عن ' + monthsCount(n, true);
+  const sub = [g.dated ? dayText(g.epochDay) : '', what].filter(Boolean).join(' • ');
+  return `<a class="item" href="#/member/${g.m.id}">${avatar(g.m.name)}<div class="grow"><div class="title">${esc(g.m.name)}</div>
+    <div class="sub wrap">${esc(sub)}</div></div><span class="amt income"><bdi dir="ltr">+${esc(fmtN(g.amount))}</bdi> ${esc(M.st.currency)}</span></a>`;
 }
 
 function payPick(M, m) {
@@ -935,6 +1085,8 @@ const SCREENS = {
     const isNow = y === M.fyNow;
     const O = M.overall;
     const late = isNow ? M.lateList() : [];
+    const payers = isNow ? M.lastPayers().slice(0, 6) : [];
+    const mo = isNow ? M.month(curPeriod()) : null;
     // contributions and exemptions stay on the members' pages: only expenses and donations here
     const recent = Y.list.filter((t) => t.type === 'EXPENSE' || t.type === 'DONATION').slice(0, 6);
     return {
@@ -953,11 +1105,18 @@ const SCREENS = {
           <div class="hero-status" data-status data-act="go" data-to="#/settings"></div>
         </div>
         <div class="stats">
-          ${statCard('الاشتراكات', Y.contrib, 'income', ICON.coins)}
+          ${statCard('الاشتراكات', Y.contrib, 'income', ICON.coins, '#/payers')}
           ${statCard('المصاريف', Y.expenses, 'expense', ICON.receipt, '#/expenses?y=' + y)}
           ${statCard('إجمالي المستحقات', Y.arrears + Y.before, Y.arrears + Y.before ? 'warn' : 'income', ICON.clock, '', Y.before ? 'السنة ' + money(Y.arrears) + ' + السابقة ' + money(Y.before) : (isNow ? 'حتى نهاية الشهر الماضي' : ''))}
           ${statCard('التبرعات', Y.donations, 'income', ICON.gift, '#/expenses?y=' + y)}
         </div>
+        ${payers.length ? `<h2>آخر الدافعين <a class="link" href="#/payers">الكل ←</a></h2>
+          <div class="list" data-payers>${payers.map((g) => payerRow(M, g)).join('')}</div>` : ''}
+        ${mo && mo.expected ? `<a class="card month-card" href="#/month">
+          <div class="row-between"><b>اشتراكات ${esc(fmtP(mo.p))}</b><span class="pill">دفع ${mo.paidCount} من ${mo.count}</span></div>
+          <div class="progress"><div style="width:${Math.min(100, Math.round((mo.collected * 100) / mo.expected))}%"></div></div>
+          <div class="muted">المحصّل ${esc(money(mo.collected))} من ${esc(money(mo.expected))}</div>
+        </a>` : ''}
         ${collectChart(M, y)}
         ${isNow && O.expected ? `<a class="card month-card" href="#/month">
           <div class="row-between"><b>إجمالي الاشتراكات منذ ${esc(fmtP(O.from))}</b><span class="pill">${O.pct}%</span></div>
@@ -972,6 +1131,18 @@ const SCREENS = {
           ${late.length > 8 ? `<a class="item more" href="#/members?f=late">عرض الكل (${late.length}) ←</a>` : ''}
         </div>` : ''}
         ${recent.length ? `<h2>آخر المصاريف والتبرعات <a class="link" href="#/expenses?y=${y}">الكل ←</a></h2><div class="list">${recent.map((t) => txnRow(M, t)).join('')}</div>` : ''}`,
+    };
+  },
+
+  payers(M) {
+    const list = M.lastPayers();
+    return {
+      title: 'آخر الدافعين',
+      back: true,
+      actions: `<a class="iconbtn" href="#/txns?f=CONTRIBUTION" aria-label="كل الاشتراكات">${ICON.search}</a>`,
+      fab: `<a class="fab" href="#/pay">${ICON.plus} استلام اشتراك</a>`,
+      body: `<div class="muted" style="margin:0 4px 10px">آخر دفعة لكل عضو، الأحدث أولاً. ما كُتب في ملف المسيّر مباشرة يظهر بشهره دون يوم الدفع.</div>
+        <div class="list">${list.map((g) => payerRow(M, g)).join('') || '<div class="item muted">لا توجد دفعات بعد</div>'}</div>`,
     };
   },
 
@@ -1011,7 +1182,7 @@ const SCREENS = {
           const input = $('[data-search]');
           input.addEventListener('input', () => {
             const v = input.value.trim();
-            $('[data-members]').innerHTML = active.filter((x) => !v || x.name.includes(v)).map((x) => payPick(M, x)).join('');
+            $('[data-members]').innerHTML = active.filter((x) => plain(x.name).includes(plain(v))).map((x) => payPick(M, x)).join('') || '<div class="item muted">لا يوجد عضو بهذا الاسم</div>';
           });
         },
       };
@@ -1019,11 +1190,7 @@ const SCREENS = {
     const st = M.stats(m);
     const from = Number(r.q.get('from')) || M.payFrom(m);
     const last = M.lastPaid(m);
-    const owedToNow = (() => {
-      let sum = 0;
-      for (let p = from, end = prevP(curPeriod()); p <= end; p = nextP(p)) sum += Math.max(0, M.due(m, p) - M.paidFor(m.id, p));
-      return sum;
-    })();
+    const owedToNow = st.unpaid.reduce((a, p) => a + (p >= from ? st.short.get(p) : 0), 0);
     return {
       title: 'دفعة — ' + m.name,
       back: true,
@@ -1036,7 +1203,7 @@ const SCREENS = {
         <form class="card" data-form="pay" data-id="${m.id}">
           <label class="field"><span>المبلغ المدفوع (${esc(M.st.currency)}) *</span>
             <input name="amount" inputmode="numeric" value="${owedToNow > 0 ? owedToNow : feeAt(m, from) || ''}" autocomplete="off"><span class="hint" data-amount-hint></span></label>
-          <div class="quick">${owedToNow > 0 ? `<button type="button" class="chip" data-all="${owedToNow}">كل المستحق</button>` : ''}${[1, 2, 3, 6, 12].map((n) => `<button type="button" class="chip" data-months="${n}">${n === 1 ? 'شهر' : n + ' أشهر'}</button>`).join('')}</div>
+          <div class="quick">${owedToNow > 0 ? `<button type="button" class="chip" data-all="${owedToNow}">كل المستحق</button>` : ''}${[1, 2, 3, 6, 12].map((n) => `<button type="button" class="chip" data-months="${n}">${n === 1 ? 'شهر' : monthsCount(n)}</button>`).join('')}</div>
           ${monthField('يُحسب ابتداءً من شهر', 'from', from)}
           ${dateField('تاريخ الدفع', 'date', todayDay())}
           <label class="field"><span>ملاحظة</span><input name="note"></label>
@@ -1053,9 +1220,9 @@ const SCREENS = {
           if (!(amount > 0)) { box.innerHTML = ''; return; }
           const parts = M.spread(m, amount, f);
           const ahead = parts.filter(([p]) => p > curPeriod()).length;
-          box.innerHTML = `<div class="spread-title">يوزَّع على ${parts.length} ${parts.length === 1 ? 'شهر' : 'أشهر'}${ahead ? ' (منها ' + ahead + ' مقدماً)' : ''}:</div>
+          box.innerHTML = `<div class="spread-title">يوزَّع على ${monthsCount(parts.length, true)}${ahead ? ' (منها ' + ahead + ' مقدماً)' : ''}:</div>
             ${parts.map(([p, x]) => {
-              const full = x + M.paidFor(m.id, p) >= feeAt(m, p);
+              const full = x >= M.need(m, p);
               return `<div class="spread-row"><span>${esc(fmtP(p))}</span><span class="${full ? 'income' : 'warn'}">${esc(money(x))}${full ? '' : ' (جزئي)'}</span></div>`;
             }).join('')}`;
         };
@@ -1067,8 +1234,7 @@ const SCREENS = {
           let sum = 0;
           let p = isoToP(form.from.value) || from;
           for (let i = 0, k = 0; k < n && i < 240; i++, p = nextP(p)) {
-            if (M.isExempt(m.id, p)) continue;
-            const need = feeAt(m, p) - M.paidFor(m.id, p);
+            const need = M.need(m, p);
             if (need > 0) { sum += need; k++; }
           }
           form.amount.value = sum || '';
@@ -1092,7 +1258,7 @@ const SCREENS = {
     const pick = groups[f] ? groups[f][1] : groups[''][1];
     const late = rows.filter(groups.late[1]);
     const owed = late.reduce((a, x) => a + x.st.arrears, 0);
-    const list = (v) => rows.filter(pick).filter((x) => !v || x.m.name.includes(v) || (x.m.phone || '').includes(v))
+    const list = (v) => rows.filter(pick).filter((x) => !v || plain(x.m.name).includes(plain(v)) || (x.m.phone || '').includes(latin(v)))
       .sort((a, b) => (f === 'late' ? b.st.arrears - a.st.arrears : 0))
       .map((x) => memberRow(M, x.m)).join('') || '<div class="item muted">لا يوجد أعضاء</div>';
     return {
@@ -1114,7 +1280,7 @@ const SCREENS = {
           const qs = new URLSearchParams();
           if (f) qs.set('f', f);
           if (v) qs.set('q', v);
-          history.replaceState(null, '', '#/members' + (qs.toString() ? '?' + qs : ''));
+          history.replaceState(history.state, '', '#/members' + (qs.toString() ? '?' + qs : ''));
           $('[data-members]').innerHTML = list(v);
         });
       },
@@ -1195,7 +1361,7 @@ const SCREENS = {
           const months = M.fyMonths(M.fyOf(j)).filter((p) => p < j);
           form.querySelector('[data-exempt-box]').classList.toggle('hidden', !months.length);
           form.querySelector('[data-exempt-text]').textContent = months.length
-            ? 'إعفاء الأشهر التي سبقت انتسابه في السنة المالية ' + M.fyLabel(M.fyOf(j)) + ' (' + months.length + ' ' + (months.length === 1 ? 'شهر' : 'أشهر') + ': ' + fmtP(months[0]) + (months.length > 1 ? ' – ' + fmtP(months[months.length - 1]) : '') + ')'
+            ? 'إعفاء الأشهر التي سبقت انتسابه في السنة المالية ' + M.fyLabel(M.fyOf(j)) + ' (' + monthsCount(months.length) + ': ' + fmtP(months[0]) + (months.length > 1 ? ' – ' + fmtP(months[months.length - 1]) : '') + ')'
             : '';
         };
         form.joined.addEventListener('change', upd);
@@ -1218,11 +1384,11 @@ const SCREENS = {
             <a class="iconbtn" href="#/month?p=${nextP(p)}" aria-label="الشهر التالي">${ICON.prev}</a></div>
           <div class="progress"><div style="width:${pct}%"></div></div>
           <div class="row-between"><span>المحصّل ${esc(money(mo.collected))}</span><span class="muted">من ${esc(money(mo.expected))}</span></div>
-          <div class="muted">دفع ${mo.paidCount} من ${mo.rows.length} • المتبقي ${mo.unpaid.length}</div>
+          <div class="muted">دفع ${mo.paidCount} من ${mo.count} • المتبقي ${mo.unpaid.length}</div>
         </div>
         <div class="list">${mo.rows.map((row) => `<div class="item">${avatar(row.m.name)}
           <a class="grow" href="#/member/${row.m.id}"><div class="title">${esc(row.m.name)}</div>
-            <div class="sub">${row.exempt ? 'معفى (قبل الانتساب)' : row.due > 0 ? 'مدفوع ' + esc(money(row.paid)) + ' من ' + esc(money(row.due)) : 'مدفوع ' + esc(money(row.paid))}</div></a>
+            <div class="sub">${row.exempt ? 'معفى (قبل الانتساب)' : row.settled ? 'مسوّى بدفعات أشهر أخرى من السنة' : row.due > 0 ? 'مدفوع ' + esc(money(row.paid)) + ' من ' + esc(money(row.due)) : 'مدفوع ' + esc(money(row.paid))}</div></a>
           ${row.isPaid ? `<span class="tick">${ICON.check}</span>` : `<button class="iconbtn soft" data-act="remind" data-id="${row.m.id}" aria-label="تذكير">${ICON.chat}</button><a class="btn small" href="#/pay?member=${row.m.id}&from=${p}">تسجيل</a>`}
         </div>`).join('') || '<div class="item muted">لا يوجد أعضاء مطالَبون باشتراك في هذا الشهر</div>'}</div>`,
     };
@@ -1232,7 +1398,7 @@ const SCREENS = {
     const f = r.q.get('f') || '';
     const q = r.q.get('q') || '';
     const hay = (t) => [M.names.get(t.memberId) || '', t.category || '', t.note || '', String(t.amount), t.period ? fmtP(t.period) : ''].join(' ');
-    const list = M.txns.filter((t) => (!f || t.type === f) && (!q || hay(t).includes(q)));
+    const list = M.txns.filter((t) => (!f || t.type === f) && (!q || plain(hay(t)).includes(plain(q))));
     const total = list.reduce((a, t) => a + (t.type === 'EXPENSE' ? -t.amount : t.amount), 0);
     return {
       after() {
@@ -1347,8 +1513,12 @@ const SCREENS = {
           ${monthField('شهر بداية حساب المتأخرات', 'startPeriod', s.startPeriod)}
           <div class="err" data-err></div>
           <button class="btn block">حفظ الإعدادات</button>
-        </form>` : ''}
-        ${installHint(true)}`,
+        </form>
+        <div class="card"><h2 style="margin-top:0">نسخة احتياطية</h2>
+          <p class="muted">ملف واحد فيه كل الأعضاء والعمليات. اختر «حفظ في الملفات» أو أرسله لنفسك. يُستعاد من تطبيق أندرويد.</p>
+          <button type="button" class="btn block outline" data-act="backup">حفظ نسخة احتياطية</button></div>` : ''}
+        ${installHint(true)}
+        <div class="muted center">نسخة الآيفون ${APP_VERSION}</div>`,
       after() { SETTINGS_BASE = s ? Object.assign({}, s) : null; },
     };
   },
@@ -1429,7 +1599,7 @@ async function runDiag() {
   });
   const base = d.url + (d.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(d.key);
   const cbName = () => '__diag' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
-  line('app v19 • ' + navigator.userAgent);
+  line('app ' + APP_VERSION + ' • ' + navigator.userAgent);
   line('standalone=' + (navigator.standalone === true) + ' online=' + navigator.onLine + ' origin=' + location.origin);
   line('url=' + d.url.slice(0, 45) + '…' + d.url.slice(-12) + ' (' + d.url.length + ') key.len=' + d.key.length);
   if (!d.url) { line('لا يوجد رابط'); return; }
@@ -1478,7 +1648,7 @@ function ask(text) {
 
 /** A WhatsApp number from what was typed: 8 local digits get Mauritania's 222. '' if none. */
 function waPhone(phone) {
-  let d = String(phone || '').replace(/\D/g, '');
+  let d = latin(phone).replace(/\D/g, '');
   if (d.startsWith('00')) d = d.slice(2);
   if (d.length === 8) d = '222' + d;
   return d.length >= 10 ? d : '';
@@ -1499,8 +1669,8 @@ function monthsText(list) {
 }
 
 /** «شهر واحد»، «شهران»، «5 أشهر»، «14 شهراً» */
-function monthsCount(n) {
-  return n === 1 ? 'شهر واحد' : n === 2 ? 'شهران' : n <= 10 ? n + ' أشهر' : n + ' شهراً';
+function monthsCount(n, afterPreposition) {
+  return n === 1 ? 'شهر واحد' : n === 2 ? (afterPreposition ? 'شهرين' : 'شهران') : n <= 10 ? n + ' أشهر' : n + ' شهراً';
 }
 
 function remindText(M, m) {
@@ -1541,6 +1711,7 @@ function statementText(M, m, y) {
     if (M.isExempt(m.id, p)) st = 'معفى';
     else if (p < M.start(m) || (p > cur && !paid)) return;
     else if (fee > 0 && paid >= fee) st = '✅ ' + money(paid);
+    else if (M.stats(m).settled.has(p)) st = '✅ مسوّى بدفعات أشهر أخرى';
     else if (paid > 0) st = '🟠 ' + money(paid) + ' من ' + money(fee);
     else if (!m.active) return;
     else st = (p === cur ? '⏳ لم يُدفع بعد (' : '❌ لم يُدفع (') + money(fee) + ')';
@@ -1563,12 +1734,31 @@ function statementText(M, m, y) {
 function unpaidListText(M, p) {
   const mo = M.month(p);
   const lines = ['📋 اشتراكات ' + fmtP(p) + ' — ' + M.st.fundName,
-    'دفع ' + mo.paidCount + ' من ' + mo.rows.length + ' • المحصّل ' + money(mo.collected) + ' من ' + money(mo.expected)];
+    'دفع ' + mo.paidCount + ' من ' + mo.count + ' • المحصّل ' + money(mo.collected) + ' من ' + money(mo.expected)];
   if (mo.unpaid.length) {
     lines.push('', 'لم يكملوا الدفع بعد:');
     mo.unpaid.forEach((x, i) => lines.push((i + 1) + '. ' + x.m.name + ' — ' + money(x.due - x.paid)));
   } else lines.push('', 'الجميع دفع ✓ جزاكم الله خيرا');
   return lines.join('\n');
+}
+
+/** Everything in one file, the same kind the Android app saves and restores. */
+async function saveBackup() {
+  if (!S.data) return;
+  const d = S.data;
+  const text = JSON.stringify({ app: 'sandouk-milouz', version: 1, settings: d.settings, members: d.members, transactions: d.transactions }, null, 2);
+  const name = 'miloud-backup-' + dayToIso(todayDay()) + '.json';
+  const file = new File([text], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
 async function shareText(text) {
@@ -1594,11 +1784,14 @@ const ACTIONS = {
   back() { history.length > 1 ? history.back() : go('#/home'); },
   go(el) { go(el.dataset.to); },
   sync() { sync(); },
+  backup() { saveBackup(); },
   share() { shareText(report(model())); },
   remind(el) {
     const M = model();
     const m = M.member(Number(el.dataset.id));
-    if (m) sendTo(m.phone, remindText(M, m));
+    if (!m) return;
+    if (!M.stats(m).arrears && !(M.due(m, curPeriod()) > M.paidFor(m.id, curPeriod()))) { toast('لا شيء مستحق على ' + m.name + ' الآن'); return; }
+    sendTo(m.phone, remindText(M, m));
   },
   'share-month'(el) { shareText(unpaidListText(model(), Number(el.dataset.p))); },
   'delete-txn'(el) {
@@ -1620,6 +1813,7 @@ const ACTIONS = {
   'delete-member'(el) {
     const M = model();
     const m = M.member(Number(el.dataset.id));
+    if (!m) return;
     if (M.txns.some((t) => t.memberId === m.id)) {
       if (!m.active) { alert('لهذا العضو عمليات مسجلة فلا يمكن حذفه.'); return; }
       if (ask('لهذا العضو عمليات مسجلة، وحذفه يُفسد الحسابات.\nهل توقف عضويته بدلاً من ذلك؟ (تبقى دفعاته محفوظة)')) {
@@ -1632,7 +1826,7 @@ const ACTIONS = {
     hold();
     const op = write({ op: 'deleteMember', id: m.id });
     DELETED.set(op, m);
-    go('#/members');
+    goInstead('#/members');
     savedToast('حُذف ' + m.name, [op]);
   },
   unlink() {
@@ -1664,6 +1858,7 @@ const FORMS = {
     btn.disabled = true;
     btn.textContent = 'جارٍ الاتصال…';
     try {
+      linking = true;
       S.url = url;
       const info = await callSheet({ key });
       if (!info.members && !info.transactions) {
@@ -1677,6 +1872,7 @@ const FORMS = {
           throw new Error('أُلغي الرفع');
         }
         Object.assign(S, defaults(), { url, key });
+        linking = false;
         S.outbox.push({ opId: uuid(), op: 'replaceAll', data });
         save();
         await sync();
@@ -1693,15 +1889,18 @@ const FORMS = {
         throw new Error('أُلغي الربط');
       }
       Object.assign(S, defaults(), { url, key });
+        linking = false;
       save();
       await sync();
       if (status.state !== 'ok') throw new Error(status.msg);
       go('#/home');
     } catch (e) {
-      if (!S.data) { S.url = ''; save(); }
+      if (!S.data) { S = defaults(); status.state = 'off'; save(); }
       err(e.message);
       btn.disabled = false;
       btn.textContent = 'اختبار الاتصال والربط';
+    } finally {
+      linking = false;
     }
   },
   member(form, err) {
@@ -1723,7 +1922,7 @@ const FORMS = {
         fees = setFeeFrom(m, from, fee);
       }
       const data = Object.assign({}, m, {
-        name, phone: form.phone.value.trim(), notes: form.notes.value.trim(), active: form.active.checked,
+        name, phone: latin(form.phone.value).trim(), notes: form.notes.value.trim(), active: form.active.checked,
         fees, monthlyFee: feeAt({ fees }, curPeriod()),
       });
       write({ op: 'member', data });
@@ -1737,7 +1936,7 @@ const FORMS = {
     hold();
     const ops = [];
     ops.push(write({ op: 'member', data: {
-      id: mid, name, phone: form.phone.value.trim(), monthlyFee: fee, fees: [[0, fee]], active: true,
+      id: mid, name, phone: latin(form.phone.value).trim(), monthlyFee: fee, fees: [[0, fee]], active: true,
       joinedEpochDay: Math.round(Date.UTC(Math.floor(joined / 100), (joined % 100) - 1, 1) / DAY), notes: form.notes.value.trim(),
     } }));
     if (form.exempt && form.exempt.checked) {
@@ -1745,7 +1944,7 @@ const FORMS = {
         ops.push(write({ op: 'txn', data: { id: tempId(), type: 'EXEMPTION', amount: 0, epochDay: todayDay(), memberId: mid, period: p, category: '', note: 'قبل الانتساب' } }));
       });
     }
-    go('#/member/' + mid);
+    goInstead('#/member/' + mid);
     savedToast('أُضيف ' + name + ' ✓', ops, [], '#/members');
   },
   pay(form, err) {
@@ -1758,13 +1957,17 @@ const FORMS = {
     if (!(amount > 0)) return err('أدخل مبلغاً صحيحاً');
     if (!from) return err('اختر الشهر');
     if (epochDay === null) return err('اختر التاريخ');
-    const parts = M.spread(m, amount, from).map(([p, x]) => ({ p, amount: x, full: x + M.paidFor(m.id, p) >= feeAt(m, p) }));
+    const parts = M.spread(m, amount, from).map(([p, x]) => ({ p, amount: x, full: x >= M.need(m, p) }));
     const note = form.note.value.trim();
+    if (M.txns.some((t) => t.memberId === m.id && t.type === 'CONTRIBUTION' && t.epochDay === epochDay && t.period !== null && recOrder(t.id) > IMPORT_LAST_ID && t.epochDay !== firstDay(t.period))
+      && !ask('سُجّلت لـ ' + m.name + ' دفعة بنفس التاريخ (' + fmtDate(epochDay) + ').\nهل هذه دفعة أخرى؟')) return;
+    const ahead = parts.filter((x) => x.p > curPeriod()).length;
+    if (ahead > 12 && !ask('المبلغ ' + money(amount) + ' يغطي ' + monthsCount(ahead, true) + ' مقدماً. هل المبلغ صحيح؟')) return;
     hold();
     const ops = parts.map((x) => write({ op: 'txn', data: {
       id: tempId(), type: 'CONTRIBUTION', amount: x.amount, epochDay, memberId: m.id, period: x.p, category: '', note,
     } }));
-    go('#/member/' + m.id);
+    goInstead('#/member/' + m.id);
     savedToast('حُفظت دفعة ' + money(amount) + ' ✓', ops, [{ label: 'إرسال وصل', keep: true, run: () => {
       const M2 = model();
       sendTo(m.phone, receiptText(M2, M2.member(m.id) || m, amount, parts, epochDay));
@@ -1834,7 +2037,11 @@ document.addEventListener('submit', (e) => {
   if (!form) return;
   e.preventDefault();
   const box = form.querySelector('[data-err]');
-  const err = (msg) => { if (box) box.textContent = msg; };
+  const err = (msg) => { if (box) box.textContent = msg; if (msg) form.dataset.sent = 0; };
+  // two quick taps on «حفظ» must not record the same thing twice
+  const now = Date.now();
+  if (now - Number(form.dataset.sent || 0) < 1000) return;
+  form.dataset.sent = now;
   err('');
   FORMS[form.dataset.form](form, err);
 });
@@ -1876,9 +2083,12 @@ document.addEventListener('click', (e) => {
 
 window.addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') sync();
-  else if (S.outbox.length) { holdUntil = 0; hideToast(); sync(); } // leaving the app: send now, no undo
+  if (document.visibilityState === 'visible') {
+    if (renderedDay !== todayDay()) renderSafe(); // a new day (or month) began while the app was in the background
+    sync();
+  } else if (S.outbox.length) { holdUntil = 0; hideToast(); sync(); } // leaving the app: send now, no undo
 });
+window.addEventListener('online', () => sync());
 setInterval(() => { if (document.visibilityState === 'visible') sync(); }, POLL_MS);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 render();
