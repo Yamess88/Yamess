@@ -188,11 +188,12 @@ function setup() {
   }
   ScriptApp.getProjectTriggers().forEach(function (t) {
     const h = t.getHandlerFunction();
-    if (h === 'syncNow' || h === 'refreshReport') ScriptApp.deleteTrigger(t);
+    if (h === 'syncNow' || h === 'refreshReport' || h === 'weeklyBackup') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('syncNow').timeBased().everyMinutes(5).create();
   // the report's arrears follow the date: rebuild it every night, even on days with no entry
   ScriptApp.newTrigger('refreshReport').timeBased().everyDays(1).atHour(0).nearMinute(20).create();
+  ScriptApp.newTrigger('weeklyBackup').timeBased().onWeekDay(ScriptApp.WeekDay.FRIDAY).atHour(1).create();
   ScriptApp.newTrigger('syncNow').forSpreadsheet(mgr.getId()).onEdit().create();
   ScriptApp.newTrigger('syncNow').forSpreadsheet(app.getId()).onEdit().create();
   Logger.log('ملف التطبيق: ' + app.getUrl());
@@ -1712,4 +1713,29 @@ function nextPeriod_(p) {
 
 function prevPeriod_(p) {
   return p % 100 === 1 ? (Math.floor(p / 100) - 1) * 100 + 12 : p - 1;
+}
+
+/* ------------------------------------------------------------ weekly backup */
+
+// The folder «أرشيف صندوق أهل ميلود» in Drive. Every week a copy of both files goes into its
+// «نسخ أسبوعية» folder. Nothing is ever deleted.
+const ARCHIVE_FOLDER_ID = '1RkVI5kB_JRaa-ICvuZ7Y5jgk0KoUSphc';
+
+function weeklyBackup() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('الملف مشغول بالمزامنة، أعد المحاولة');
+  try {
+    const parent = DriveApp.getFolderById(ARCHIVE_FOLDER_ID);
+    const found = parent.getFoldersByName('نسخ أسبوعية');
+    const folder = found.hasNext() ? found.next() : parent.createFolder('نسخ أسبوعية');
+    const day = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    [SHEET_ID, PropertiesService.getScriptProperties().getProperty('APP_ID')].forEach(function (id) {
+      if (!id) return;
+      const file = DriveApp.getFileById(id);
+      const name = file.getName() + ' — نسخة ' + day;
+      if (!folder.getFilesByName(name).hasNext()) file.makeCopy(name, folder); // once a day at most
+    });
+  } finally {
+    lock.releaseLock();
+  }
 }
