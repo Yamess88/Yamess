@@ -187,9 +187,12 @@ function setup() {
     });
   }
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'syncNow') ScriptApp.deleteTrigger(t);
+    const h = t.getHandlerFunction();
+    if (h === 'syncNow' || h === 'refreshReport') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('syncNow').timeBased().everyMinutes(5).create();
+  // the report's arrears follow the date: rebuild it every night, even on days with no entry
+  ScriptApp.newTrigger('refreshReport').timeBased().everyDays(1).atHour(0).nearMinute(20).create();
   ScriptApp.newTrigger('syncNow').forSpreadsheet(mgr.getId()).onEdit().create();
   ScriptApp.newTrigger('syncNow').forSpreadsheet(app.getId()).onEdit().create();
   Logger.log('ملف التطبيق: ' + app.getUrl());
@@ -223,9 +226,16 @@ function syncNow() {
   }
 }
 
+/** Sync, then rebuild the report even if nothing changed (a new month makes the last one due). Runs every night. */
 function refreshReport() {
   syncNow();
-  buildReport_(load_());
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    buildReport_(load_());
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* ------------------------------------------------------------------- model */
